@@ -7,7 +7,7 @@
 namespace slop {
 
 Status run_single_prompt(const Config& config, ShaderStore& store, RenderControl& render,
-                         AgentObserver& observer) {
+                         AgentObserver& observer, const CancelToken& cancel) {
     if (!config.prompt) return fail("no prompt given");
     if (config.api.url.empty())
         return fail("no API endpoint: set SLOPOMATIC_API_URL (or OPENAI_BASE_URL)");
@@ -24,8 +24,8 @@ Status run_single_prompt(const Config& config, ShaderStore& store, RenderControl
     log::info("model {} at {}{}", options.model, options.base_url,
               options.vision ? "" : " (vision off)");
 
-    CurlTransport transport;
-    Agent agent(std::move(options), store, render, observer, transport);
+    CurlTransport transport(&cancel);
+    Agent agent(std::move(options), store, render, observer, transport, &cancel);
     return agent.run_turn(*config.prompt);
 }
 

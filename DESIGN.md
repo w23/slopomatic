@@ -29,15 +29,26 @@ binaries. The agent always runs on a worker thread and never makes a GL call —
 model in `headslop` as in `slopomatic`, so there is one agent lifecycle to reason about
 instead of two.
 
-- GL-side work requested by the agent (`compile`, `screenshot`) is pushed onto a
-  `TaskQueue` as a callable + `std::promise`; the agent thread blocks on the future.
-- `slopomatic` drains the queue once per frame, between the shader draw and the swap —
-  exactly when the back buffer holds the frame about to be shown, so a screenshot read
-  there is what the user sees.
-- `headslop` has no frame loop; it drains blocking until the agent finishes.
+**The render thread owns the relationship.** The agent never calls into the renderer and
+never touches UI state: it *publishes* and waits, and the render thread comes to it.
+
+- At most **one request outstanding** (`compile` or `screenshot`), so the marshaling is a
+  single slot in `Session`, not a queue. No type erasure, no futures, and no broken
+  promise to catch when the renderer goes away.
+- Agent output (streamed text, tool activity, errors) is published as `AgentEvent` values
+  that the render thread drains and hands to an `AgentEventSink`. Rendering them on the
+  render thread is what lets phase 3 draw them in the overlay directly.
+- `slopomatic` pumps once per frame, between the shader draw and the swap — exactly when
+  the back buffer holds the frame about to be shown, so a screenshot read there is what
+  the user sees.
+- `headslop` has no frame loop; it pumps blocking until the agent finishes.
 - Consequence: the render loop keeps animating at vsync while an LLM turn is in flight.
-- Consequence: tasks must be short. A GLSL compile is short. Do not add anything to the
-  queue that can block for seconds.
+- Consequence: served work must be short. A GLSL compile is short. Nothing that can block
+  for seconds belongs in the slot.
+
+The one thing the render thread cannot do is answer the retry question, which would freeze
+the window while a prompt nobody can see sits on the terminal. That is answered on the
+agent thread through a callable injected into `Session`, alongside `capture`.
 
 ## 2. Shader contract
 
@@ -395,6 +406,22 @@ Namespace `slop::`, mirroring the directories. Two types sit in `util` purely so
 `render` (which produces them) and `agent` (which reports them) can see them without
 `agent` ever linking the GL loader: `Image`/`png` (encoding is pure bytes, no GL) and
 `CompileResult`. Phase 1 needs only `util`, `render`, `shader`, `platform`, `app`.
+
+### Quitting mid-turn
+
+Closing the queue is not enough to stop a turn: while a response is streaming, data keeps
+arriving, so no timeout ever fires and a join would wait out the whole generation.
+
+`Session::stop()` therefore cancels first. `CancelToken` is a bare atomic — no mutex, no
+condition variable — because it must be safe to set from a signal handler. libcurl offers
+no way to abort a transfer from another thread (touching an easy handle from outside the
+thread running it is undefined), so cancellation works through the progress callback,
+which returns non-zero on the transfer's own thread. Measured abort mid-stream: ~200 ms.
+
+Both binaries install their own `SIGINT`/`SIGTERM` handlers. SDL installs its own that
+post a quit event, but only when the signal is not already ignored — and a shell hands
+background jobs an inherited `SIG_IGN` for `SIGINT`. Owning the handler makes Ctrl-C
+behave identically everywhere and lets it abort an in-flight request immediately.
 
 ## 7. Known hazards
 

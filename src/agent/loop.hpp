@@ -4,10 +4,11 @@
 #include <vector>
 
 #include "agent/chat.hpp"
+#include "agent/event.hpp"
 #include "agent/http.hpp"
-#include "agent/observer.hpp"
 #include "agent/render_control.hpp"
 #include "shader/store.hpp"
+#include "util/cancel.hpp"
 #include "util/error.hpp"
 
 namespace slop {
@@ -36,10 +37,14 @@ struct AgentOptions {
 class Agent {
 public:
     Agent(AgentOptions options, ShaderStore& store, RenderControl& render,
-          AgentObserver& observer, HttpTransport& transport);
+          AgentObserver& observer, HttpTransport& transport, const CancelToken* cancel = nullptr);
 
-    // One user message, run to completion including all tool calls.
+    // One user message, run to completion including all tool calls. Returns a
+    // failure whose message is exactly "cancelled" when the token was set, so
+    // callers can tell a deliberate stop from a real error.
     Status run_turn(std::string user_text);
+
+    static constexpr const char* kCancelled = "cancelled";
 
     // One chat history for the whole process lifetime.
     const std::vector<Message>& history() const { return history_; }
@@ -47,6 +52,7 @@ public:
 private:
     Result<Reply> request_completion();
     void strip_images();
+    bool cancelled() const { return cancel_ != nullptr && cancel_->cancelled(); }
 
     AgentOptions options_;
     std::string endpoint_;
@@ -54,6 +60,7 @@ private:
     RenderControl& render_;
     AgentObserver& observer_;
     HttpTransport& transport_;
+    const CancelToken* cancel_ = nullptr;
     std::vector<Message> history_;
     std::vector<ToolSpec> tools_;
 };

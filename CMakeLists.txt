@@ -44,10 +44,10 @@ target_include_directories(stb SYSTEM INTERFACE third_party/stb)
 
 add_library(slop_util STATIC
   src/util/log.cpp
-  src/util/task_queue.cpp
   src/util/image.cpp
   src/util/png.cpp
-  src/util/base64.cpp)
+  src/util/base64.cpp
+  src/util/cancel.cpp)
 target_include_directories(slop_util PUBLIC src)
 target_link_libraries(slop_util PUBLIC slop_flags PRIVATE stb)
 find_package(Threads REQUIRED)
@@ -89,8 +89,7 @@ add_library(slop_agent STATIC
   src/agent/http.cpp
   src/agent/chat.cpp
   src/agent/tools.cpp
-  src/agent/loop.cpp
-  src/agent/observer.cpp)
+  src/agent/loop.cpp)
 target_link_libraries(slop_agent PUBLIC slop_util slop_shader PRIVATE CURL::libcurl nlohmann_json::nlohmann_json)
 
 # ---------------------------------------------------------------------- app
@@ -98,6 +97,7 @@ target_link_libraries(slop_agent PUBLIC slop_util slop_shader PRIVATE CURL::libc
 add_library(slop_app STATIC
   src/app/session.cpp
   src/app/agent_runner.cpp
+  src/app/stderr_sink.cpp
   src/config.cpp)
 target_link_libraries(slop_app PUBLIC slop_render slop_shader slop_agent)
 

@@ -6,9 +6,16 @@
 
 namespace slop {
 
-Session::Session(ShaderStore& store, Renderer& renderer, TaskQueue& queue,
-                 std::function<Image()> capture)
-    : store_(store), renderer_(renderer), queue_(queue), capture_(std::move(capture)) {}
+Session::Session(ShaderStore& store, Renderer& renderer, CancelToken& cancel,
+                 std::function<Image()> capture,
+                 std::function<bool(std::string_view, int)> ask_retry)
+    : store_(store),
+      renderer_(renderer),
+      cancel_(cancel),
+      capture_(std::move(capture)),
+      ask_retry_(std::move(ask_retry)) {}
+
+// ------------------------------------------------------------- shared helpers
 
 CompileResult Session::build_swap_save(std::string_view fragment_source) {
     auto built = renderer_.build(fragment_source);
@@ -22,30 +29,129 @@ CompileResult Session::build_swap_save(std::string_view fragment_source) {
     return built.result;
 }
 
+// -------------------------------------------------------------- render thread
+
 CompileResult Session::compile_here(std::string_view fragment_source) {
     return build_swap_save(fragment_source);
 }
 
-// Once the render thread is gone the queue is closed and posted work is never
-// run, leaving the future broken. That must not escape as an exception on the
-// agent thread, which has no handler and would take the process down with it.
-CompileResult Session::compile_and_swap(std::string_view fragment_source) {
-    // Copy: the caller's buffer must stay alive until the render thread runs this.
-    std::string source(fragment_source);
-    try {
-        return queue_.post([this, source = std::move(source)] { return build_swap_save(source); })
-            .get();
-    } catch (const std::future_error&) {
-        return CompileResult{false, "the renderer is shutting down"};
+std::vector<AgentEvent> Session::take_events(std::unique_lock<std::mutex>& lock) {
+    (void)lock;  // held by the caller
+    return std::exchange(events_, {});
+}
+
+void Session::serve(std::unique_lock<std::mutex>& lock) {
+    if (pending_.kind == Request::Kind::None) return;
+
+    Request request = std::move(pending_);
+    pending_ = Request{};
+
+    // Run the GL work without the lock: it is the slow part, and holding the
+    // lock across it would block the agent from publishing events.
+    lock.unlock();
+    Reply reply;
+    switch (request.kind) {
+        case Request::Kind::Compile:
+            reply.compile = build_swap_save(request.source);
+            break;
+        case Request::Kind::Capture:
+            reply.image = capture_ ? capture_() : Image{};
+            break;
+        case Request::Kind::None:
+            break;
     }
+    lock.lock();
+
+    reply.served = true;
+    reply_ = std::move(reply);
+    reply_ready_ = true;
+    reply_cv_.notify_one();
+}
+
+void Session::pump(AgentEventSink& sink) {
+    std::unique_lock lock(mutex_);
+    auto events = take_events(lock);
+
+    lock.unlock();
+    for (const auto& event : events) sink.render(event);
+    lock.lock();
+
+    serve(lock);
+}
+
+bool Session::pump_blocking(AgentEventSink& sink) {
+    std::unique_lock lock(mutex_);
+    work_cv_.wait(lock, [this] {
+        return stopped_ || !events_.empty() || pending_.kind != Request::Kind::None;
+    });
+    if (stopped_ && events_.empty() && pending_.kind == Request::Kind::None) return false;
+
+    auto events = take_events(lock);
+    lock.unlock();
+    for (const auto& event : events) sink.render(event);
+    lock.lock();
+
+    serve(lock);
+    return true;
+}
+
+void Session::stop() {
+    // Cancel first so an HTTP request in flight is aborted rather than waited
+    // out, then release anyone parked on a reply.
+    cancel_.cancel();
+    {
+        std::lock_guard lock(mutex_);
+        stopped_ = true;
+    }
+    work_cv_.notify_all();
+    reply_cv_.notify_all();
+}
+
+// --------------------------------------------------------------- agent thread
+
+Session::Reply Session::submit(Request request) {
+    std::unique_lock lock(mutex_);
+    if (stopped_) return {};
+
+    pending_ = std::move(request);
+    reply_ready_ = false;
+    work_cv_.notify_one();
+
+    reply_cv_.wait(lock, [this] { return reply_ready_ || stopped_; });
+    if (!reply_ready_) return {};  // stopped while waiting; the caller unwinds
+
+    reply_ready_ = false;
+    return std::move(reply_);
+}
+
+CompileResult Session::compile_and_swap(std::string_view fragment_source) {
+    Request request;
+    request.kind = Request::Kind::Compile;
+    request.source = std::string(fragment_source);
+
+    Reply reply = submit(std::move(request));
+    if (!reply.served) return CompileResult{false, "the renderer is shutting down"};
+    return reply.compile;
 }
 
 Image Session::capture() {
-    try {
-        return queue_.post([this] { return capture_(); }).get();
-    } catch (const std::future_error&) {
-        return {};
+    Request request;
+    request.kind = Request::Kind::Capture;
+    return submit(std::move(request)).image;
+}
+
+void Session::post(AgentEvent event) {
+    {
+        std::lock_guard lock(mutex_);
+        if (stopped_) return;
+        events_.push_back(std::move(event));
     }
+    work_cv_.notify_one();
+}
+
+bool Session::ask_retry(std::string_view reason, int attempts) {
+    if (cancel_.cancelled() || !ask_retry_) return false;
+    return ask_retry_(reason, attempts);
 }
 
 }  // namespace slop

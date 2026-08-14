@@ -76,9 +76,17 @@ size_t write_callback(char* data, size_t size, size_t count, void* user) {
     return total;
 }
 
+// Called by libcurl at least once a second for the life of the transfer, which
+// makes it the only place that can interrupt a response that is still flowing.
+// Any non-zero return aborts with CURLE_ABORTED_BY_CALLBACK.
+int progress_callback(void* user, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    const auto* cancel = static_cast<const CancelToken*>(user);
+    return (cancel != nullptr && cancel->cancelled()) ? 1 : 0;
+}
+
 }  // namespace
 
-CurlTransport::CurlTransport() {
+CurlTransport::CurlTransport(const CancelToken* cancel) : cancel_(cancel) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
     curl_ = curl_easy_init();
 }
@@ -113,20 +121,25 @@ HttpResult CurlTransport::post_sse(const HttpRequest& request, const SseCallback
     // silent stall, so give up after 10s without a single byte.
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 10L);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress_callback);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, cancel_);
 
     const CURLcode code = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);
     curl_slist_free_all(headers);
 
+    if (code == CURLE_ABORTED_BY_CALLBACK)
+        return std::unexpected(HttpError{0, "cancelled", true});
     if (code != CURLE_OK)
-        return std::unexpected(HttpError{0, curl_easy_strerror(code)});
+        return std::unexpected(HttpError{0, curl_easy_strerror(code), false});
 
     sink.finish();
 
     if (response.status >= 400) {
         std::string message = response.body.substr(0, 600);
         if (message.empty()) message = "no response body";
-        return std::unexpected(HttpError{response.status, std::move(message)});
+        return std::unexpected(HttpError{response.status, std::move(message), false});
     }
     return response;
 }

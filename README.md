@@ -89,10 +89,13 @@ Debug is the default build type and enables ASan+UBSan.
 ## Run
 
 ```sh
-./build/slopomatic shader.glsl              # window; Esc or Ctrl-Q quits
+./build/slopomatic shader.glsl              # window; Esc, Ctrl-Q or Ctrl-C quits
 ./build/headslop  shader.glsl               # writes shader.png, 1920x1080 at fTime=1.0
 ./build/headslop --size 640x360 --time 3.5 shader.glsl
 ```
+
+Quitting during an agent turn aborts the request in flight rather than waiting for the
+model to finish; `headslop` exits 130 and writes no image.
 
 Mesa's software rasteriser is picked automatically when there is no GPU; force it with
 `LIBGL_ALWAYS_SOFTWARE=1`.

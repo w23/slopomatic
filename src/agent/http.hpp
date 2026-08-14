@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "util/cancel.hpp"
+
 namespace slop {
 
 struct HttpRequest {
@@ -22,6 +24,7 @@ struct HttpResponse {
 struct HttpError {
     long status = 0;  // 0 means the request never got a response
     std::string message;
+    bool cancelled = false;  // aborted by the CancelToken, not a real failure
 
     // Transport failures, 408, 429 and 5xx are worth another go; a 400 or 401
     // never is, and retrying one forever would hang headslop in CI with no
@@ -45,7 +48,10 @@ struct HttpTransport {
 
 class CurlTransport : public HttpTransport {
 public:
-    CurlTransport();
+    // A non-null token aborts an in-flight transfer, which is the only way to
+    // stop a streaming response: the stall timeout never fires while tokens are
+    // still arriving, so without this a quit waits out the whole generation.
+    explicit CurlTransport(const CancelToken* cancel = nullptr);
     ~CurlTransport() override;
     CurlTransport(const CurlTransport&) = delete;
     CurlTransport& operator=(const CurlTransport&) = delete;
@@ -54,6 +60,7 @@ public:
 
 private:
     void* curl_ = nullptr;  // CURL*
+    const CancelToken* cancel_ = nullptr;
 };
 
 }  // namespace slop

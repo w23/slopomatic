@@ -37,13 +37,14 @@ std::string join_endpoint(std::string base) {
 }  // namespace
 
 Agent::Agent(AgentOptions options, ShaderStore& store, RenderControl& render,
-             AgentObserver& observer, HttpTransport& transport)
+             AgentObserver& observer, HttpTransport& transport, const CancelToken* cancel)
     : options_(std::move(options)),
       endpoint_(join_endpoint(options_.base_url)),
       store_(store),
       render_(render),
       observer_(observer),
       transport_(transport),
+      cancel_(cancel),
       tools_(tool_specs(options_.vision)) {
     history_.push_back(Message{Role::System, kSystemPrompt, {}, {}, {}});
 }
@@ -61,7 +62,9 @@ Result<Reply> Agent::request_completion() {
 
     int attempts = 0;
     for (;;) {
-        StreamParser parser([this](std::string_view delta) { observer_.on_assistant_delta(delta); });
+        StreamParser parser([this](std::string_view delta) {
+            observer_.post({AgentEvent::Kind::AssistantDelta, {}, std::string(delta)});
+        });
         Status stream_status;
 
         ++attempts;
@@ -72,6 +75,9 @@ Result<Reply> Agent::request_completion() {
 
         if (!response) {
             const auto& error = response.error();
+            // A cancelled transfer looks like a transport failure; without this
+            // it would be retried, and quitting would never take effect.
+            if (error.cancelled || cancelled()) return fail("{}", kCancelled);
             if (!error.retryable())
                 return fail("HTTP {}: {}", error.status, error.message);
 
@@ -82,15 +88,23 @@ Result<Reply> Agent::request_completion() {
 
             // A failed request leaves the history untouched, so asking the user
             // costs nothing: answering yes resumes this very request.
-            if (attempts > options_.max_retries && !observer_.on_retry_exhausted(what, attempts))
+            if (attempts > options_.max_retries && !observer_.ask_retry(what, attempts)) {
+                if (cancelled()) return fail("{}", kCancelled);
                 return fail("gave up after {} attempt(s) ({}). Re-run the same command to "
                             "resume; the shader file still holds the last version that compiled.",
                             attempts, what);
+            }
             if (attempts > options_.max_retries) attempts = 0;  // fresh budget
 
-            observer_.on_error(std::format("request failed ({}), retrying in {}s", what,
-                                           options_.retry_delay_seconds));
-            std::this_thread::sleep_for(std::chrono::seconds(options_.retry_delay_seconds));
+            observer_.post({AgentEvent::Kind::Error, {},
+                            std::format("request failed ({}), retrying in {}s", what,
+                                        options_.retry_delay_seconds)});
+            if (cancel_ != nullptr) {
+                if (cancel_->sleep_or_cancel(std::chrono::seconds(options_.retry_delay_seconds)))
+                    return fail("{}", kCancelled);
+            } else {
+                std::this_thread::sleep_for(std::chrono::seconds(options_.retry_delay_seconds));
+            }
             continue;
         }
 
@@ -100,7 +114,7 @@ Result<Reply> Agent::request_completion() {
         // single JSON body; fall back to parsing it whole.
         if (response->sse_events == 0) {
             auto reply = parse_non_streaming(response->body);
-            if (reply && !reply->text.empty()) observer_.on_assistant_delta(reply->text);
+            if (reply && !reply->text.empty()) observer_.post({AgentEvent::Kind::AssistantDelta, {}, std::string(reply->text)});
             return reply;
         }
 
@@ -113,9 +127,14 @@ Status Agent::run_turn(std::string user_text) {
 
     bool finished = false;
     for (int iteration = 0; iteration < options_.max_iterations; ++iteration) {
+        if (cancelled()) {
+            observer_.post({AgentEvent::Kind::TurnEnd, {}, {}});
+            return fail("{}", kCancelled);
+        }
+
         auto reply = request_completion();
         if (!reply) {
-            observer_.on_turn_end();
+            observer_.post({AgentEvent::Kind::TurnEnd, {}, {}});
             return std::unexpected(reply.error());
         }
 
@@ -140,9 +159,10 @@ Status Agent::run_turn(std::string user_text) {
         }
 
         for (const auto& call : reply->tool_calls) {
-            observer_.on_tool_call(call.name, call.arguments);
+            if (cancelled()) break;  // the render thread is going away; do no more GL work
+            observer_.post({AgentEvent::Kind::ToolCall, call.name, call.arguments});
             ToolOutcome outcome = dispatch_tool(call.name, call.arguments, store_, render_);
-            observer_.on_tool_result(call.name, outcome.ok, outcome.text);
+            observer_.post({AgentEvent::Kind::ToolResult, call.name, outcome.text, outcome.ok});
 
             history_.push_back(Message{Role::Tool, outcome.text, {}, call.id, {}});
 
@@ -152,7 +172,7 @@ Status Agent::run_turn(std::string user_text) {
             // rides on a following user message.
             auto encoded = encode_png(outcome.image);
             if (!encoded) {
-                observer_.on_error(encoded.error().message);
+                observer_.post({AgentEvent::Kind::Error, {}, encoded.error().message});
                 continue;
             }
             history_.push_back(Message{Role::User,
@@ -164,7 +184,7 @@ Status Agent::run_turn(std::string user_text) {
     }
 
     strip_images();
-    observer_.on_turn_end();
+    observer_.post({AgentEvent::Kind::TurnEnd, {}, {}});
 
     if (!finished)
         return fail("gave up after {} iterations without the model finishing its turn",
