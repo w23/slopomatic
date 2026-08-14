@@ -1,0 +1,117 @@
+cmake_minimum_required(VERSION 3.24)
+project(slopomatic LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
+endif()
+
+option(SLOP_BUILD_WINDOWED "Build the windowed slopomatic binary" ON)
+option(SLOP_BUILD_HEADLESS "Build the headless headslop binary" ON)
+option(SLOP_WERROR         "Treat warnings as errors" ON)
+option(SLOP_SANITIZERS     "Enable ASan+UBSan in Debug builds" ON)
+set(SLOP_SDL3_TAG "release-3.4.14" CACHE STRING "SDL3 git tag to fetch")
+
+# ---------------------------------------------------------------- build flags
+
+add_library(slop_flags INTERFACE)
+target_compile_options(slop_flags INTERFACE
+  -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wdouble-promotion
+  $<$<BOOL:${SLOP_WERROR}>:-Werror>)
+if(SLOP_SANITIZERS)
+  target_compile_options(slop_flags INTERFACE
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  target_link_options(slop_flags INTERFACE
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+endif()
+
+# --------------------------------------------------------------- third party
+
+# SYSTEM: vendored headers are not ours to keep warning-clean.
+add_library(glad STATIC third_party/glad/src/gl.c)
+target_include_directories(glad SYSTEM PUBLIC third_party/glad/include)
+set_target_properties(glad PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_library(stb INTERFACE)
+target_include_directories(stb SYSTEM INTERFACE third_party/stb)
+
+# --------------------------------------------------------------------- util
+
+add_library(slop_util STATIC
+  src/util/log.cpp
+  src/util/task_queue.cpp
+  src/util/image.cpp)
+target_include_directories(slop_util PUBLIC src)
+target_link_libraries(slop_util PUBLIC slop_flags)
+find_package(Threads REQUIRED)
+target_link_libraries(slop_util PUBLIC Threads::Threads)
+
+# ------------------------------------------------------------------- shader
+
+add_library(slop_shader STATIC src/shader/store.cpp)
+target_link_libraries(slop_shader PUBLIC slop_util)
+
+# ------------------------------------------------------------------- render
+
+add_library(slop_render STATIC
+  src/render/gl.cpp
+  src/render/program.cpp
+  src/render/renderer.cpp
+  src/render/offscreen.cpp
+  src/render/readback.cpp
+  src/render/png.cpp)
+target_link_libraries(slop_render PUBLIC slop_util glad PRIVATE stb)
+
+# ---------------------------------------------------------------------- app
+
+add_library(slop_app STATIC
+  src/app/session.cpp
+  src/config.cpp)
+target_link_libraries(slop_app PUBLIC slop_render slop_shader)
+
+# ------------------------------------------------------------------ headslop
+
+if(SLOP_BUILD_HEADLESS)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "headslop (surfaceless EGL) is Linux-only; set SLOP_BUILD_HEADLESS=OFF")
+  endif()
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
+
+  add_library(slop_platform_egl STATIC src/platform/egl_headless.cpp)
+  target_link_libraries(slop_platform_egl PUBLIC slop_render PRIVATE PkgConfig::EGL)
+
+  add_executable(headslop src/app/main_headless.cpp)
+  target_link_libraries(headslop PRIVATE slop_app slop_platform_egl)
+endif()
+
+# ---------------------------------------------------------------- slopomatic
+
+if(SLOP_BUILD_WINDOWED)
+  find_package(SDL3 QUIET)
+  if(NOT SDL3_FOUND)
+    message(STATUS "SDL3 not found on the system; fetching ${SLOP_SDL3_TAG}")
+    include(FetchContent)
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON  CACHE BOOL "" FORCE)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(SDL3
+      GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+      GIT_TAG ${SLOP_SDL3_TAG}
+      GIT_SHALLOW TRUE
+      EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(SDL3)
+  endif()
+
+  add_library(slop_platform_sdl STATIC src/platform/sdl_window.cpp)
+  target_link_libraries(slop_platform_sdl PUBLIC slop_render PRIVATE SDL3::SDL3)
+
+  add_executable(slopomatic src/app/main_windowed.cpp)
+  target_link_libraries(slopomatic PRIVATE slop_app slop_platform_sdl)
+endif()

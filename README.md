@@ -1,0 +1,78 @@
+# slopomatic
+
+Shader live-vibe-coding environment. Bonzomatic for sloperators: the GLSL editor is
+disabled, only the AI prompt is enabled.
+
+Two binaries:
+
+- `slopomatic` — windowed (SDL3), vsync, the thing you actually use.
+- `headslop` — display-server-less (surfaceless EGL), renders one frame to a PNG. Runs on
+  a CI box with no X11 and no Wayland. Linux only.
+
+See `AGENTS.md` for the roadmap and `DESIGN.md` for the resolved architecture.
+
+## Status
+
+Phase one is done: rendering, both context backends, the shader store, config, and the
+Session join point. The `--prompt` flag parses but is not wired up yet (phase two).
+
+## Build dependencies (Ubuntu 24.04)
+
+`headslop` — this is all you need to build and run the headless binary:
+
+```sh
+sudo apt install -y libegl1-mesa-dev mesa-common-dev libegl-mesa0 libgl1-mesa-dri
+```
+
+`slopomatic` — SDL3 is not packaged in 24.04, so it is built from source via
+`FetchContent` and needs its own dev dependencies:
+
+```sh
+sudo apt install -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+  libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libwayland-bin \
+  wayland-protocols libdecor-0-dev libudev-dev libasound2-dev libdrm-dev libgbm-dev
+```
+
+If you would rather not install `libxss-dev` / `libxtst-dev` (screensaver inhibition and
+XTest), configure with `-DSDL_X11_XSCRNSAVER=OFF -DSDL_X11_XTEST=OFF` instead.
+
+Nothing else is fetched at build time: glad and stb are vendored under `third_party/`.
+
+## Build
+
+```sh
+cmake -S . -B build -G Ninja
+cmake --build build
+```
+
+Useful options: `-DSLOP_BUILD_WINDOWED=OFF` (skip SDL3 entirely — the fast path for CI),
+`-DSLOP_BUILD_HEADLESS=OFF`, `-DSLOP_WERROR=OFF`, `-DSLOP_SANITIZERS=OFF`.
+Debug is the default build type and enables ASan+UBSan.
+
+## Run
+
+```sh
+./build/slopomatic shader.glsl              # window; Esc or Ctrl-Q quits
+./build/headslop  shader.glsl               # writes shader.png, 1920x1080 at fTime=1.0
+./build/headslop --size 640x360 --time 3.5 shader.glsl
+```
+
+Mesa's software rasteriser is picked automatically when there is no GPU; force it with
+`LIBGL_ALWAYS_SOFTWARE=1`.
+
+## Shader contract
+
+`shader.glsl` is complete and self-contained — nothing is injected, so line numbers in
+compiler errors are the real ones. Every shader needs:
+
+```glsl
+#version 330 core
+
+uniform float fTime;        // seconds since start, wraps at ~1073.7
+uniform vec2 v2Resolution;  // framebuffer size in pixels
+
+layout(location = 0) out vec4 v4FragColor;
+```
+
+The vertex shader is internal and fixed: one triangle covering the screen, generated from
+`gl_VertexID` with no vertex buffer.

@@ -14,8 +14,9 @@ the resolved architecture (how, and why). Anything not decided here is listed un
   (The surfaceless-EGL headless backend is the one knowingly Linux-only piece.)
 - Toolchain: gcc and clang, warnings-as-errors, ASan+UBSan in Debug, clang-format and
   clang-tidy in the repo from the start.
-- Build: CMake + `FetchContent` with pinned tags; `SLOP_USE_SYSTEM_<dep>=ON` escape
-  hatches. Third-party single-file deps (glad, stb) vendored under `third_party/`.
+- Build: CMake + `FetchContent` with pinned tags (SDL3 is fetched only when not found on
+  the system). Third-party single-file deps (glad, stb) vendored under `third_party/`, so
+  nothing is downloaded at build time for `headslop`. System packages: see `README.md`.
 - License: WTFPL.
 - Binaries: `slopomatic` (windowed) and `headslop` (headless, Linux-only). Window title:
   `slopomatic`.
@@ -377,7 +378,9 @@ Phase 1 needs only `util`, `render`, `shader`, `platform`, `app`.
 ## 8. Deferred — do not decide unilaterally
 
 - Phase 3 (overlay/chat UI): toolkit choice, toggle key, input capture, whether the
-  source is shown read-only, queuing input while the agent works. All open.
+  source is shown read-only, queuing input while the agent works. All open. Note that
+  phase 1 provisionally took Escape as "quit"; phase 3 will probably want it for the
+  overlay, so that binding is up for grabs (Ctrl-Q also quits).
 - Real test scaffolding: unit-test framework, golden-image comparison, recorded HTTP
   fixtures for agent tests. Deliberately postponed until after phase 2.
 - Context growth, cancellation, retry limits, rate limiting.
