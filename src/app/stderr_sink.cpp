@@ -12,11 +12,15 @@
 namespace slop {
 namespace {
 
-// Tool results can be a whole shader or a driver log; keep the summary readable.
-std::string_view first_line(std::string_view text, size_t limit = 120) {
-    const auto newline = text.find('\n');
-    auto line = text.substr(0, newline == std::string_view::npos ? text.size() : newline);
-    return line.substr(0, limit);
+// Indents a block so a multi-line tool result reads as one unit in the log.
+void write_block(std::string_view prefix, std::string_view text) {
+    std::fwrite(prefix.data(), 1, prefix.size(), stderr);
+    for (char character : text) {
+        std::fputc(character, stderr);
+        if (character == '\n') std::fputs("      ", stderr);
+    }
+    if (text.empty() || text.back() != '\n') std::fputc('\n', stderr);
+    std::fflush(stderr);
 }
 
 // Reads one line without ever blocking indefinitely, so a cancel arriving while
@@ -51,10 +55,29 @@ void StderrSink::end_line() {
     mid_line_ = false;
 }
 
+// stderr always carries the whole transcript, untruncated. It is the log: a
+// record you cannot reconstruct afterwards is not worth keeping, and it is
+// trivially redirected when the noise is unwanted.
 void StderrSink::render(const AgentEvent& event) {
     switch (event.kind) {
         case AgentEvent::Kind::AssistantDelta:
             if (event.text.empty()) return;
+            if (reasoning_) {
+                end_line();
+                reasoning_ = false;
+            }
+            std::fwrite(event.text.data(), 1, event.text.size(), stderr);
+            std::fflush(stderr);
+            mid_line_ = event.text.back() != '\n';
+            return;
+
+        case AgentEvent::Kind::ReasoningDelta:
+            if (event.text.empty()) return;
+            if (!reasoning_) {
+                end_line();
+                log::info("(thinking)");
+                reasoning_ = true;
+            }
             std::fwrite(event.text.data(), 1, event.text.size(), stderr);
             std::fflush(stderr);
             mid_line_ = event.text.back() != '\n';
@@ -62,24 +85,26 @@ void StderrSink::render(const AgentEvent& event) {
 
         case AgentEvent::Kind::ToolCall:
             end_line();
-            log::info("-> {} {}", event.name, first_line(event.text));
+            reasoning_ = false;
+            write_block("[inf] -> " + std::string(event.name) + " ", event.text);
             return;
 
         case AgentEvent::Kind::ToolResult:
             end_line();
-            if (event.ok)
-                log::info("<- {} ok: {}", event.name, first_line(event.text));
-            else
-                log::warn("<- {} failed: {}", event.name, first_line(event.text));
+            write_block(std::string("[inf] <- ") + std::string(event.name) +
+                            (event.ok ? " ok\n      " : " FAILED\n      "),
+                        event.text);
             return;
 
         case AgentEvent::Kind::Error:
             end_line();
+            reasoning_ = false;
             log::error("{}", event.text);
             return;
 
         case AgentEvent::Kind::TurnEnd:
             end_line();
+            reasoning_ = false;
             return;
     }
 }

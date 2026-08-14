@@ -19,6 +19,7 @@ public:
     struct Events {
         bool quit = false;
         bool toggle_overlay = false;
+        bool toggle_verbose = false;
         bool toggle_fullscreen = false;
     };
 

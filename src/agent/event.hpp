@@ -11,10 +11,11 @@ namespace slop {
 // touching UI state.
 struct AgentEvent {
     enum class Kind {
-        AssistantDelta,  // streamed text; text
-        ToolCall,        // name + arguments in text
-        ToolResult,      // name + summary in text, ok set
-        Error,           // text
+        AssistantDelta,   // streamed text; text
+        ReasoningDelta,   // streamed thinking, when the model emits any
+        ToolCall,         // name + full arguments in text
+        ToolResult,       // name + full result in text, ok set
+        Error,            // text
         TurnEnd,
     };
 

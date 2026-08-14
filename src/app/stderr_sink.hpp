@@ -15,7 +15,9 @@ public:
 
 private:
     void end_line();
+
     bool mid_line_ = false;
+    bool reasoning_ = false;  // currently inside a run of thinking
 };
 
 // Answers the retry question on the terminal. Runs on the *agent* thread, so a

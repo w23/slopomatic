@@ -14,13 +14,18 @@ namespace slop {
 //
 // Lives on the render thread, fed by Session::pump.
 struct TranscriptEntry {
-    enum class Kind { User, Assistant, Tool, Error };
+    enum class Kind { User, Assistant, Reasoning, Tool, Error };
 
     Kind kind = Kind::User;
     std::string name;  // tool name, for Kind::Tool
-    std::string text;
+    std::string text;  // the one-line summary: "ok" / "failed" for tools
+
+    // The full arguments and the full result. Kept always, shown only in the
+    // verbose view -- the point of a transcript is that nothing is thrown away.
+    std::string detail;
+
     bool ok = true;
-    bool streaming = false;  // an assistant line still being appended to
+    bool streaming = false;  // a line still being appended to
 };
 
 class Transcript : public AgentEventSink {
@@ -45,7 +50,8 @@ public:
     uint64_t revision() const { return revision_; }
 
 private:
-    TranscriptEntry& open_assistant_line();
+    TranscriptEntry& open_line(TranscriptEntry::Kind kind);
+    void close_lines();
     void touch() { ++revision_; }
 
     std::vector<TranscriptEntry> entries_;

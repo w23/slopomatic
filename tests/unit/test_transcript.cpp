@@ -145,3 +145,38 @@ TEST_CASE("status names each tool in words a user can read") {
         transcript.render(tool_result(example.tool, true));
     }
 }
+
+TEST_CASE("thinking is its own line, and does not merge with speech") {
+    Transcript transcript;
+    transcript.render(AgentEvent{AgentEvent::Kind::ReasoningDelta, {}, "let me ", true});
+    transcript.render(AgentEvent{AgentEvent::Kind::ReasoningDelta, {}, "think", true});
+    transcript.render(delta("here goes"));
+
+    REQUIRE(transcript.entries().size() == 2);
+    CHECK(transcript.entries()[0].kind == TranscriptEntry::Kind::Reasoning);
+    CHECK(transcript.entries()[0].text == "let me think");
+    CHECK(transcript.entries()[1].kind == TranscriptEntry::Kind::Assistant);
+    CHECK(transcript.entries()[1].text == "here goes");
+}
+
+TEST_CASE("thinking sets a status of its own") {
+    Transcript transcript;
+    transcript.render(AgentEvent{AgentEvent::Kind::ReasoningDelta, {}, "hmm", true});
+    CHECK(transcript.status() == "thinking");
+    transcript.render(delta("ok"));
+    CHECK(transcript.status().empty());
+}
+
+TEST_CASE("tool entries keep the full arguments and result for the verbose view") {
+    Transcript transcript;
+    transcript.render(AgentEvent{AgentEvent::Kind::ToolCall, "edit",
+                                 R"({"old_string":"RED","new_string":"BLUE"})", true});
+    REQUIRE(transcript.entries().size() == 1);
+    CHECK(transcript.entries()[0].detail.find("old_string") != std::string::npos);
+
+    transcript.render(
+        AgentEvent{AgentEvent::Kind::ToolResult, "edit", "replaced 1 occurrence(s)", true});
+    CHECK(transcript.entries()[0].text == "ok");  // summary stays short
+    CHECK(transcript.entries()[0].detail.find("old_string") != std::string::npos);
+    CHECK(transcript.entries()[0].detail.find("replaced 1") != std::string::npos);
+}

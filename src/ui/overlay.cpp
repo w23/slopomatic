@@ -15,8 +15,18 @@ constexpr ImVec4 kUserColour{0.62f, 0.80f, 1.00f, 1.0f};
 constexpr ImVec4 kToolColour{0.60f, 0.60f, 0.62f, 1.0f};
 constexpr ImVec4 kFailColour{1.00f, 0.55f, 0.45f, 1.0f};
 constexpr ImVec4 kHintColour{0.55f, 0.55f, 0.58f, 1.0f};
+constexpr ImVec4 kThinkColour{0.48f, 0.52f, 0.45f, 1.0f};
 
-void draw_entry(const TranscriptEntry& entry) {
+void draw_detail(const std::string& detail) {
+    if (detail.empty()) return;
+    ImGui::PushStyleColor(ImGuiCol_Text, kHintColour);
+    ImGui::Indent();
+    ImGui::TextWrapped("%s", detail.c_str());
+    ImGui::Unindent();
+    ImGui::PopStyleColor();
+}
+
+void draw_entry(const TranscriptEntry& entry, bool verbose) {
     switch (entry.kind) {
         case TranscriptEntry::Kind::User:
             ImGui::PushStyleColor(ImGuiCol_Text, kUserColour);
@@ -28,10 +38,18 @@ void draw_entry(const TranscriptEntry& entry) {
             ImGui::TextWrapped("%s", entry.text.c_str());
             break;
 
+        case TranscriptEntry::Kind::Reasoning:
+            if (!verbose) return;  // thinking is hidden unless asked for
+            ImGui::PushStyleColor(ImGuiCol_Text, kThinkColour);
+            ImGui::TextWrapped("(thinking) %s", entry.text.c_str());
+            ImGui::PopStyleColor();
+            break;
+
         case TranscriptEntry::Kind::Tool:
             ImGui::PushStyleColor(ImGuiCol_Text, entry.ok ? kToolColour : kFailColour);
             ImGui::TextWrapped("  [%s %s]", entry.name.c_str(), entry.text.c_str());
             ImGui::PopStyleColor();
+            if (verbose) draw_detail(entry.detail);
             break;
 
         case TranscriptEntry::Kind::Error:
@@ -118,7 +136,7 @@ std::string Overlay::draw(const Transcript& transcript, bool busy, int width, in
         if (ImGui::Begin("slopomatic", nullptr, flags)) {
             const float input_height = ImGui::GetFrameHeightWithSpacing() * 2.0f;
             if (ImGui::BeginChild("log", ImVec2(0.0f, -input_height))) {
-                for (const auto& entry : transcript.entries()) draw_entry(entry);
+                for (const auto& entry : transcript.entries()) draw_entry(entry, verbose_);
 
                 if (!transcript.status().empty()) {
                     ImGui::PushStyleColor(ImGuiCol_Text, kHintColour);
@@ -158,7 +176,10 @@ std::string Overlay::draw(const Transcript& transcript, bool busy, int width, in
             ImGui::PushStyleColor(ImGuiCol_Text, kHintColour);
             ImGui::TextUnformatted(
                 busy ? "working -- sending is disabled until this turn finishes"
-                     : "enter sends   ctrl+enter newline   ` overlay   F11 fullscreen   esc quit");
+                     : verbose_
+                           ? "enter sends   F1 hide detail   F11 overlay   F12 fullscreen   esc quit"
+                           : "enter sends   F1 full transcript   F11 overlay   F12 fullscreen   "
+                             "esc quit");
             ImGui::PopStyleColor();
         }
         ImGui::End();

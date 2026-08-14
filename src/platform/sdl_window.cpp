@@ -55,16 +55,18 @@ SdlWindow::Events SdlWindow::poll(SdlEventHook* hook, bool keyboard_captured) {
                 break;
             case SDL_EVENT_KEY_DOWN: {
                 const bool ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
-                if (event.key.key == SDLK_Q && ctrl) {
-                    events.quit = true;  // always available, even while typing
-                    break;
-                }
-                // Everything else is a shortcut only when the overlay is not
-                // eating the keyboard, so backtick can be typed into the input.
-                if (keyboard_captured) break;
-                if (event.key.key == SDLK_ESCAPE) events.quit = true;
-                if (event.key.key == SDLK_GRAVE) events.toggle_overlay = true;
-                if (event.key.key == SDLK_F11) events.toggle_fullscreen = true;
+
+                // Function keys and Ctrl-Q are honoured even while the text box
+                // has focus. They have to be: the input is focused nearly all
+                // the time, so a printable shortcut would only ever be typed.
+                if (event.key.key == SDLK_Q && ctrl) events.quit = true;
+                if (event.key.key == SDLK_F1) events.toggle_verbose = true;
+                if (event.key.key == SDLK_F11) events.toggle_overlay = true;
+                if (event.key.key == SDLK_F12) events.toggle_fullscreen = true;
+
+                // Escape belongs to the overlay first, so it can close an
+                // active text field before it means "quit".
+                if (!keyboard_captured && event.key.key == SDLK_ESCAPE) events.quit = true;
                 break;
             }
             default:

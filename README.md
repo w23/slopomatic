@@ -106,12 +106,13 @@ the agent tests use a fake transport in-process, and the integration tests run a
 OpenAI-compatible endpoint on an ephemeral local port. Every test carries its own timeout,
 so a hang fails the suite rather than blocking it.
 
-- **Unit** (58 cases) — shader store, config and env precedence, base64, image downscale,
-  the chat wire format and stream parser, tool dispatch, and the whole agent turn loop
-  against a scripted fake transport.
-- **Integration** (15 cases) — rendering and PNG orientation, compiler line numbers, the
+- **Unit** (74 cases) — shader store, config and env precedence, base64, image downscale,
+  the chat wire format and stream parser, tool dispatch, the transcript model, and the
+  whole agent turn loop against a scripted fake transport.
+- **Integration** (17 cases) — rendering and PNG orientation, compiler line numbers, the
   CLI exit-code matrix, and full agent turns over real SSE, including repair of a broken
-  shader, retry and cancellation behaviour.
+  shader, retry and cancellation behaviour, and a turn driven through the windowed
+  binary.
 
 Leak detection is on everywhere; the driver's own allocations are suppressed by module in
 `tests/lsan.supp` rather than by disabling detection.
@@ -131,10 +132,17 @@ while the model works.
 | --- | --- |
 | `Enter` | send |
 | `Ctrl+Enter` | newline |
-| `` ` `` | show/hide the overlay |
-| `F11` | fullscreen |
+| `F1` | full transcript: the model's thinking, and every tool's arguments and result |
+| `F11` | show/hide the overlay |
+| `F12` | fullscreen |
 | `Esc` | quit (twice if the text box has focus) |
 | `Ctrl+Q`, `Ctrl+C` | quit, always |
+
+Shortcuts are function keys because the input box holds focus nearly all the time, so a
+printable key would only ever be typed into it.
+
+stderr always carries the complete transcript — thinking included, nothing truncated —
+whatever the overlay is currently showing. Redirect it if you don't want the noise.
 
 One turn runs at a time: you can keep typing while the model works, but sending waits
 until it finishes. Quitting during a turn aborts the request in flight rather than waiting

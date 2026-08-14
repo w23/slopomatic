@@ -176,3 +176,48 @@ TEST_CASE("parse_non_streaming reports errors rather than returning an empty rep
     CHECK_FALSE(parse_non_streaming(R"({"choices":[]})").has_value());
     CHECK_FALSE(parse_non_streaming("garbage").has_value());
 }
+
+TEST_CASE("reasoning is captured under either spelling and kept out of the reply text") {
+    SUBCASE("reasoning_content, as llama.cpp and DeepSeek emit it") {
+        std::string thoughts;
+        StreamParser parser([](std::string_view) {},
+                            [&](std::string_view delta) { thoughts += delta; });
+        parser.feed(chunk({{"reasoning_content", "first I "}}));
+        parser.feed(chunk({{"reasoning_content", "consider"}}));
+        parser.feed(chunk({{"content", "the answer"}}, "stop"));
+
+        const Reply reply = parser.take();
+        CHECK(reply.reasoning == "first I consider");
+        CHECK(thoughts == "first I consider");
+        CHECK(reply.text == "the answer");  // thinking never leaks into the text
+    }
+
+    SUBCASE("reasoning, as OpenRouter emits it") {
+        StreamParser parser([](std::string_view) {});
+        parser.feed(chunk({{"reasoning", "hmm"}}));
+        CHECK(parser.take().reasoning == "hmm");
+    }
+
+    SUBCASE("a non-streaming body carries it too") {
+        const std::string body =
+            json{{"choices", json::array({{{"index", 0},
+                                           {"finish_reason", "stop"},
+                                           {"message", {{"role", "assistant"},
+                                                        {"reasoning_content", "pondering"},
+                                                        {"content", "done"}}}}})}}
+                .dump();
+        auto reply = parse_non_streaming(body);
+        REQUIRE(reply.has_value());
+        CHECK(reply->reasoning == "pondering");
+        CHECK(reply->text == "done");
+    }
+}
+
+TEST_CASE("reasoning is never sent back to the model") {
+    // It is display-only: Message has nowhere to put it, so a round trip cannot
+    // accidentally include it.
+    std::vector<Message> history{{Role::Assistant, "the answer", {}, {}, {}}};
+    const auto request = json::parse(build_request_json("m", history, {}));
+    const std::string dumped = request.dump();
+    CHECK(dumped.find("reasoning") == std::string::npos);
+}

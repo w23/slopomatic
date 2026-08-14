@@ -43,6 +43,7 @@ std::string build_request_json(const std::string& model, const std::vector<Messa
 
 struct Reply {
     std::string text;
+    std::string reasoning;  // display only; never sent back to the model
     std::vector<ToolCall> tool_calls;
     std::string finish_reason;
 };
@@ -53,7 +54,10 @@ class StreamParser {
 public:
     using TextDelta = std::function<void(std::string_view)>;
 
-    explicit StreamParser(TextDelta on_text_delta);
+    // Reasoning arrives under `reasoning_content` (llama.cpp, DeepSeek) or
+    // `reasoning` (OpenRouter and friends); both are accepted. It is surfaced
+    // for display and deliberately not kept in the history.
+    explicit StreamParser(TextDelta on_text_delta, TextDelta on_reasoning_delta = {});
 
     // One SSE `data:` payload. Returns an error if the chunk carried an API
     // error object rather than a completion.
@@ -64,6 +68,7 @@ public:
 
 private:
     TextDelta on_text_delta_;
+    TextDelta on_reasoning_delta_;
     Reply reply_;
     std::vector<ToolCall> partial_;  // indexed by the wire's tool_call index
     bool done_ = false;

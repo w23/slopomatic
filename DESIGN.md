@@ -117,8 +117,8 @@ shared library code.
 
 ### Windowed (`SDL3`)
 
-SDL3 for window, GL 3.3 core context, and event handling. **Vsync on.** Windowed only
-for now, no fullscreen. On resize: `glViewport` + update `v2Resolution`. `v2Resolution`
+SDL3 for window, GL 3.3 core context, and event handling. **Vsync on.** Borderless
+fullscreen on `F12`. On resize: `glViewport` + update `v2Resolution`. `v2Resolution`
 is in physical pixels (SDL3 pixel size, not points).
 
 ### Headless (surfaceless EGL)
@@ -445,14 +445,33 @@ keeps animating behind it at vsync.
 
 | Key | Meaning |
 | --- | --- |
-| `` ` `` / `~` | toggle the overlay |
+| `F1` | toggle the full transcript (thinking, tool arguments, tool results) |
+| `F11` | toggle the overlay |
+| `F12` | borderless fullscreen |
 | `Esc` | quit (eventually: cancel the running turn first — see below) |
 | `Ctrl-Q` | quit, always |
-| `F11` | borderless fullscreen |
+
+All shortcuts are function keys, and they are honoured **even while the text box has
+focus**. That is not a style choice: the input is focused nearly all the time, so a
+printable shortcut is only ever typed into it. A backtick toggle was tried first and was
+unreachable for exactly that reason.
 
 ImGui sees `Esc` first, so it deactivates an active text field and only a second press
 quits. That falls out of ImGui's own behaviour rather than being invented, and it stops a
 stray keypress killing the app mid-sentence.
+
+### Transcript detail
+
+The event stream always carries everything: the model's thinking (`reasoning_content`, or
+`reasoning` — both spellings appear in the wild), the full tool arguments and the full
+tool results. What varies is who shows it.
+
+- **stderr always gets all of it**, untruncated. A log you cannot reconstruct a session
+  from is not worth keeping, and it is trivially redirected.
+- **The overlay hides thinking and detail by default**, and `F1` reveals them.
+
+Reasoning is display-only and never enters the chat history: `Message` has nowhere to put
+it, so it cannot be sent back to the model by accident.
 
 ### Turn model
 

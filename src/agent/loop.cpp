@@ -62,9 +62,13 @@ Result<Reply> Agent::request_completion() {
 
     int attempts = 0;
     for (;;) {
-        StreamParser parser([this](std::string_view delta) {
-            observer_.post({AgentEvent::Kind::AssistantDelta, {}, std::string(delta)});
-        });
+        StreamParser parser(
+            [this](std::string_view delta) {
+                observer_.post({AgentEvent::Kind::AssistantDelta, {}, std::string(delta)});
+            },
+            [this](std::string_view delta) {
+                observer_.post({AgentEvent::Kind::ReasoningDelta, {}, std::string(delta)});
+            });
         Status stream_status;
 
         ++attempts;
@@ -114,7 +118,10 @@ Result<Reply> Agent::request_completion() {
         // single JSON body; fall back to parsing it whole.
         if (response->sse_events == 0) {
             auto reply = parse_non_streaming(response->body);
-            if (reply && !reply->text.empty()) observer_.post({AgentEvent::Kind::AssistantDelta, {}, std::string(reply->text)});
+            if (reply && !reply->reasoning.empty())
+                observer_.post({AgentEvent::Kind::ReasoningDelta, {}, reply->reasoning});
+            if (reply && !reply->text.empty())
+                observer_.post({AgentEvent::Kind::AssistantDelta, {}, reply->text});
             return reply;
         }
 

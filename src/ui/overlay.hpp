@@ -30,6 +30,11 @@ public:
     void toggle() { visible_ = !visible_; }
     bool visible() const { return visible_; }
 
+    // Verbose shows the whole transcript: the model's thinking, the full tool
+    // arguments and the full tool results.
+    void toggle_verbose() { verbose_ = !verbose_; }
+    bool verbose() const { return verbose_; }
+
     // Draws one frame. Returns a prompt when the user has sent one.
     // `busy` disables sending: one turn at a time.
     std::string draw(const Transcript& transcript, bool busy, int width, int height);
@@ -37,6 +42,7 @@ public:
 private:
     bool ready_ = false;
     bool visible_ = true;
+    bool verbose_ = false;
     bool focus_input_ = true;
     uint64_t last_revision_ = 0;
     std::string input_;

@@ -6,6 +6,7 @@
 #include "agent/loop.hpp"
 #include "app/agent_runner.hpp"
 #include "app/session.hpp"
+#include "app/stderr_sink.hpp"
 #include "app/transcript.hpp"
 #include "config.hpp"
 #include "platform/sdl_window.hpp"
@@ -88,7 +89,12 @@ int main(int argc, char** argv) {
     const CompileResult compiled = session.compile_here(store->source());
     if (!compiled.log.empty()) log::info("shader compiler said:\n{}", compiled.log);
 
+    // The overlay shows what it is asked to; stderr always gets everything, so
+    // a session can be reconstructed from the log after the fact.
     Transcript transcript;
+    StderrSink stderr_sink;
+    TeeSink sink(transcript, stderr_sink);
+
     if (!compiled.ok) {
         // The window always opens: show the fallback and let the model fix it.
         log::error("{} failed to compile; showing the fallback shader", config.shader.string());
@@ -124,6 +130,7 @@ int main(int argc, char** argv) {
         const auto events = window.poll(&overlay, overlay.wants_keyboard());
         if (events.quit || g_interrupted.load(std::memory_order_relaxed)) break;
         if (events.toggle_overlay) overlay.toggle();
+        if (events.toggle_verbose) overlay.toggle_verbose();
         if (events.toggle_fullscreen) window.set_fullscreen(!window.fullscreen());
 
         const FrameParams frame{clock.seconds(), window.width(), window.height()};
@@ -133,7 +140,7 @@ int main(int argc, char** argv) {
         // the draw and before the swap, which is what makes a screenshot the
         // frame the user is about to see, without the overlay on top of it.
         // Do not move this below the overlay.
-        session.pump(transcript);
+        session.pump(sink);
 
         const std::string prompt =
             overlay.draw(transcript, transcript.busy(), window.width(), window.height());

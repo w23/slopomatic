@@ -54,17 +54,28 @@ json encode_message(const Message& message) {
     return out;
 }
 
-// Pulls text and tool calls out of a `message` or `delta` object.
+// Appends one string-valued field, if present and non-empty, notifying as it goes.
+void absorb_text(const json& source, const char* key, std::string& into,
+                 const StreamParser::TextDelta* on_delta) {
+    auto found = source.find(key);
+    if (found == source.end() || !found->is_string()) return;
+
+    const auto& text = found->get_ref<const std::string&>();
+    if (text.empty()) return;
+
+    into += text;
+    if (on_delta != nullptr && *on_delta) (*on_delta)(text);
+}
+
+// Pulls text, reasoning and tool calls out of a `message` or `delta` object.
 void absorb(const json& source, Reply& reply, std::vector<ToolCall>& partial,
-            const StreamParser::TextDelta* on_delta) {
-    if (auto content = source.find("content");
-        content != source.end() && content->is_string()) {
-        const auto& text = content->get_ref<const std::string&>();
-        if (!text.empty()) {
-            reply.text += text;
-            if (on_delta != nullptr && *on_delta) (*on_delta)(text);
-        }
-    }
+            const StreamParser::TextDelta* on_delta,
+            const StreamParser::TextDelta* on_reasoning) {
+    absorb_text(source, "content", reply.text, on_delta);
+
+    // Two spellings in the wild; a server sends one or the other, never both.
+    absorb_text(source, "reasoning_content", reply.reasoning, on_reasoning);
+    absorb_text(source, "reasoning", reply.reasoning, on_reasoning);
 
     auto calls = source.find("tool_calls");
     if (calls == source.end() || !calls->is_array()) return;
@@ -138,7 +149,9 @@ std::string build_request_json(const std::string& model, const std::vector<Messa
     return request.dump();
 }
 
-StreamParser::StreamParser(TextDelta on_text_delta) : on_text_delta_(std::move(on_text_delta)) {}
+StreamParser::StreamParser(TextDelta on_text_delta, TextDelta on_reasoning_delta)
+    : on_text_delta_(std::move(on_text_delta)),
+      on_reasoning_delta_(std::move(on_reasoning_delta)) {}
 
 Status StreamParser::feed(std::string_view payload) {
     if (payload == "[DONE]") {
@@ -155,7 +168,7 @@ Status StreamParser::feed(std::string_view payload) {
 
     const auto& choice = choices->front();
     if (auto delta = choice.find("delta"); delta != choice.end())
-        absorb(*delta, reply_, partial_, &on_text_delta_);
+        absorb(*delta, reply_, partial_, &on_text_delta_, &on_reasoning_delta_);
 
     if (auto reason = choice.find("finish_reason");
         reason != choice.end() && reason->is_string())
@@ -187,7 +200,7 @@ Result<Reply> parse_non_streaming(std::string_view body) {
 
     Reply reply;
     std::vector<ToolCall> partial;
-    absorb(*message, reply, partial, nullptr);
+    absorb(*message, reply, partial, nullptr, nullptr);
     for (auto& call : partial)
         if (!call.name.empty()) reply.tool_calls.push_back(std::move(call));
 

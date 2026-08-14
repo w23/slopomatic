@@ -16,12 +16,18 @@ std::string status_for(const std::string& tool) {
 
 }  // namespace
 
-TranscriptEntry& Transcript::open_assistant_line() {
-    if (!entries_.empty() && entries_.back().kind == TranscriptEntry::Kind::Assistant &&
-        entries_.back().streaming)
+void Transcript::close_lines() {
+    for (auto& entry : entries_) entry.streaming = false;
+}
+
+TranscriptEntry& Transcript::open_line(TranscriptEntry::Kind kind) {
+    // Keep appending to the line already in flight, but only if it is the same
+    // kind: thinking and speech are separate lines even when interleaved.
+    if (!entries_.empty() && entries_.back().kind == kind && entries_.back().streaming)
         return entries_.back();
 
-    entries_.push_back(TranscriptEntry{TranscriptEntry::Kind::Assistant, {}, {}, true, true});
+    close_lines();
+    entries_.push_back(TranscriptEntry{kind, {}, {}, {}, true, true});
     return entries_.back();
 }
 
@@ -29,15 +35,20 @@ void Transcript::render(const AgentEvent& event) {
     switch (event.kind) {
         case AgentEvent::Kind::AssistantDelta:
             if (event.text.empty()) return;
-            open_assistant_line().text += event.text;
+            open_line(TranscriptEntry::Kind::Assistant).text += event.text;
             status_.clear();  // it is talking, not working
             break;
 
+        case AgentEvent::Kind::ReasoningDelta:
+            if (event.text.empty()) return;
+            open_line(TranscriptEntry::Kind::Reasoning).text += event.text;
+            status_ = "thinking";
+            break;
+
         case AgentEvent::Kind::ToolCall:
-            // Close any streaming line: text before a tool call is finished.
-            for (auto& entry : entries_) entry.streaming = false;
-            entries_.push_back(
-                TranscriptEntry{TranscriptEntry::Kind::Tool, event.name, "...", true, false});
+            close_lines();
+            entries_.push_back(TranscriptEntry{TranscriptEntry::Kind::Tool, event.name, "...",
+                                               event.text, true, false});
             status_ = status_for(event.name);
             break;
 
@@ -49,19 +60,23 @@ void Transcript::render(const AgentEvent& event) {
                     continue;
                 entry->ok = event.ok;
                 entry->text = event.ok ? "ok" : "failed";
+                if (!event.text.empty()) {
+                    if (!entry->detail.empty()) entry->detail += "\n";
+                    entry->detail += event.text;
+                }
                 break;
             }
             status_.clear();
             break;
 
         case AgentEvent::Kind::Error:
-            for (auto& entry : entries_) entry.streaming = false;
+            close_lines();
             entries_.push_back(
-                TranscriptEntry{TranscriptEntry::Kind::Error, {}, event.text, false, false});
+                TranscriptEntry{TranscriptEntry::Kind::Error, {}, event.text, {}, false, false});
             break;
 
         case AgentEvent::Kind::TurnEnd:
-            for (auto& entry : entries_) entry.streaming = false;
+            close_lines();
             status_.clear();
             busy_ = false;
             break;
@@ -70,16 +85,16 @@ void Transcript::render(const AgentEvent& event) {
 }
 
 void Transcript::add_user(std::string text) {
-    for (auto& entry : entries_) entry.streaming = false;
+    close_lines();
     entries_.push_back(
-        TranscriptEntry{TranscriptEntry::Kind::User, {}, std::move(text), true, false});
+        TranscriptEntry{TranscriptEntry::Kind::User, {}, std::move(text), {}, true, false});
     status_ = "thinking";
     touch();
 }
 
 void Transcript::add_error(std::string text) {
     entries_.push_back(
-        TranscriptEntry{TranscriptEntry::Kind::Error, {}, std::move(text), false, false});
+        TranscriptEntry{TranscriptEntry::Kind::Error, {}, std::move(text), {}, false, false});
     touch();
 }
 
