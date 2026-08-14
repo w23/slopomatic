@@ -83,8 +83,35 @@ cmake --build build
 ```
 
 Useful options: `-DSLOP_BUILD_WINDOWED=OFF` (skip SDL3 entirely — the fast path for CI),
-`-DSLOP_BUILD_HEADLESS=OFF`, `-DSLOP_WERROR=OFF`, `-DSLOP_SANITIZERS=OFF`.
-Debug is the default build type and enables ASan+UBSan.
+`-DSLOP_BUILD_HEADLESS=OFF`, `-DSLOP_BUILD_TESTS=OFF`, `-DSLOP_WERROR=OFF`,
+`-DSLOP_SANITIZER=address|thread|none`. Debug is the default build type and enables the
+chosen sanitizer.
+
+## Test
+
+```sh
+scripts/test.sh                      # everything, under ASan+UBSan
+scripts/test.sh -L unit              # unit tests only (fast, no binaries)
+scripts/test.sh -L integration       # drive the real binaries
+scripts/test.sh -R agent             # anything matching a regex
+SLOP_SANITIZER=thread scripts/test.sh    # the threading paths under TSan
+SLOP_WITH_WINDOWED=1 scripts/test.sh     # also build and cover slopomatic
+```
+
+Anything after the script name goes straight to `ctest`. Nothing reaches the network:
+the agent tests use a fake transport in-process, and the integration tests run a mock
+OpenAI-compatible endpoint on an ephemeral local port. Every test carries its own timeout,
+so a hang fails the suite rather than blocking it.
+
+- **Unit** (58 cases) — shader store, config and env precedence, base64, image downscale,
+  the chat wire format and stream parser, tool dispatch, and the whole agent turn loop
+  against a scripted fake transport.
+- **Integration** (15 cases) — rendering and PNG orientation, compiler line numbers, the
+  CLI exit-code matrix, and full agent turns over real SSE, including repair of a broken
+  shader, retry and cancellation behaviour.
+
+Leak detection is on everywhere; the driver's own allocations are suppressed by module in
+`tests/lsan.supp` rather than by disabling detection.
 
 ## Run
 

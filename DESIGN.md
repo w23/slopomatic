@@ -12,8 +12,9 @@ the resolved architecture (how, and why). Anything not decided here is listed un
 - Platform focus: **Linux first**. Windows stays a roadmap goal; avoid gratuitously
   Linux-only code, but do not spend effort on Windows until it is asked for.
   (The surfaceless-EGL headless backend is the one knowingly Linux-only piece.)
-- Toolchain: gcc and clang, warnings-as-errors, ASan+UBSan in Debug, clang-format and
-  clang-tidy in the repo from the start.
+- Toolchain: gcc and clang, warnings-as-errors, sanitizers in Debug (`SLOP_SANITIZER`:
+  `address` = ASan+UBSan with `-fno-sanitize-recover`, `thread` = TSan, or `none` —
+  address and thread cannot coexist in one binary).
 - Build: CMake + `FetchContent` with pinned tags (SDL3 is fetched only when not found on
   the system). Third-party single-file deps (glad, stb) vendored under `third_party/`, so
   nothing is downloaded at build time for `headslop`. System packages: see `README.md`.
@@ -430,14 +431,40 @@ behave identically everywhere and lets it abort an in-flight request immediately
   a problem, the first move is a `GL_KHR_robustness` context plus reset detection so the
   app can recover instead of rendering garbage forever.
 
-## 8. Deferred — do not decide unilaterally
+## 8. Testing
+
+`scripts/test.sh` (see `README.md`). Two layers, deliberately:
+
+- **Unit** tests link the libraries directly and touch neither GL nor a socket. The agent
+  loop is tested through a scripted `HttpTransport`, which is what that interface exists
+  for: tool dispatch, the synthetic compile nudge, retry classification, the resume, the
+  iteration stop and cancellation are all exercised with no I/O at all.
+- **Integration** tests drive the real binaries against a mock endpoint on an ephemeral
+  local port. No test reaches the network.
+
+Two deliberate choices worth knowing:
+
+- **No golden images.** Byte-exact comparison is hostage to the driver and its version.
+  The image assertions instead use flat-colour shaders and check exact pixels, plus one
+  asymmetric shader that pins vertical orientation — driver-independent, and they fail for
+  a real reason rather than because Mesa changed a rounding mode.
+- **Cancellation tests signal with SIGTERM, not SIGINT.** A shell hands background
+  children an inherited `SIG_IGN` for SIGINT, so a SIGINT-based test would pass without
+  proving anything.
+
+The suite was mutation-checked when written: breaking the screenshot downscale, deleting
+`strip_images()`, and removing the ambiguous-edit guard each failed exactly the tests that
+name that behaviour, and nothing else.
+
+## 9. Deferred — do not decide unilaterally
 
 - Phase 3 (overlay/chat UI): toolkit choice, toggle key, input capture, whether the
   source is shown read-only, queuing input while the agent works. All open. Note that
   phase 1 provisionally took Escape as "quit"; phase 3 will probably want it for the
   overlay, so that binding is up for grabs (Ctrl-Q also quits).
-- Real test scaffolding: unit-test framework, golden-image comparison, recorded HTTP
-  fixtures for agent tests. Deliberately postponed until after phase 2.
+- Recorded HTTP fixtures against a real provider. The suite uses hand-written scripts
+  (a fake transport for unit tests, a mock server for integration), which is enough to
+  pin behaviour but does not catch a provider changing its wire format.
 - Context growth, cancellation, retry limits, rate limiting.
 - Multipass / framebuffer feedback, external textures, audio FFT. Build the simplest
   single-pass thing now and refactor when these land; do not pre-generalize beyond

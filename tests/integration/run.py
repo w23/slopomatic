@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+"""Integration tests: drive the real binaries against a local mock endpoint.
+
+Usage:  run.py <scenario> <path-to-binary>
+
+No network and no external API: the mock binds 127.0.0.1 on an ephemeral port.
+Every scenario is self-bounded -- a hung binary must fail the test, not wedge
+the run. Exit 0 pass, 1 fail, 77 skip (ctest SKIP_RETURN_CODE).
+"""
+import json
+import os
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SKIP = 77
+MINIMAL = """#version 330 core
+uniform float fTime;
+uniform vec2 v2Resolution;
+layout(location = 0) out vec4 v4FragColor;
+void main() { v4FragColor = vec4(%s, 1.0); }
+"""
+
+
+class Failure(Exception):
+    pass
+
+
+def check(condition, message):
+    if not condition:
+        raise Failure(message)
+
+
+# --------------------------------------------------------------- PNG decoding
+
+def read_png(path):
+    """Returns (width, height, rows) with rows as RGB byte strings."""
+    data = open(path, "rb").read()
+    check(data[:8] == b"\x89PNG\r\n\x1a\n", f"{path} is not a PNG")
+    pos, idat, width, height = 8, b"", 0, 0
+    while pos < len(data):
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        kind = data[pos + 4:pos + 8]
+        body = data[pos + 8:pos + 8 + length]
+        if kind == b"IHDR":
+            width, height, depth, colour = (*struct.unpack(">II", body[:8]), body[8], body[9])
+            check(depth == 8 and colour == 2, "expected 8-bit RGB")
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + length
+
+    raw = zlib.decompress(idat)
+    stride, rows, previous, at = width * 3, [], bytearray(width * 3), 0
+    for _ in range(height):
+        filt = raw[at]
+        line = bytearray(raw[at + 1:at + 1 + stride])
+        at += 1 + stride
+        for x in range(stride):
+            a = line[x - 3] if x >= 3 else 0
+            b = previous[x]
+            c = previous[x - 3] if x >= 3 else 0
+            if filt == 1:
+                line[x] = (line[x] + a) & 255
+            elif filt == 2:
+                line[x] = (line[x] + b) & 255
+            elif filt == 3:
+                line[x] = (line[x] + (a + b) // 2) & 255
+            elif filt == 4:
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                pred = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[x] = (line[x] + pred) & 255
+        rows.append(bytes(line))
+        previous = line
+    return width, height, rows
+
+
+# ------------------------------------------------------------------ mock API
+
+class MockAPI:
+    """OpenAI-compatible /chat/completions speaking SSE, driven by a script.
+
+    `script` is a callable taking the request index and returning either a list
+    of SSE payload dicts, or ("status", code, body) to fail.
+    """
+
+    def __init__(self, script):
+        self.script = script
+        self.seen = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                index = len(outer.seen)
+                images, roles = [], []
+                for message in body.get("messages", []):
+                    roles.append(message.get("role"))
+                    content = message.get("content")
+                    if isinstance(content, list):
+                        for part in content:
+                            if part.get("type") == "image_url":
+                                images.append(part["image_url"]["url"][:24])
+                outer.seen.append({
+                    "path": self.path,
+                    "auth": self.headers.get("Authorization"),
+                    "stream": body.get("stream"),
+                    "model": body.get("model"),
+                    "tools": [t["function"]["name"] for t in body.get("tools", [])],
+                    "roles": roles,
+                    "images": images,
+                    "last": str(body["messages"][-1].get("content"))[:160],
+                })
+
+                plan = outer.script(index)
+                if isinstance(plan, tuple):
+                    _, code, text = plan
+                    payload = text.encode()
+                    self.send_response(code)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    for chunk in plan:
+                        if chunk == "SLOW":
+                            while True:
+                                self.wfile.write(sse(delta({"content": "tick "})))
+                                self.wfile.flush()
+                                time.sleep(0.2)
+                        self.wfile.write(sse(chunk))
+                        self.wfile.flush()
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.server.shutdown()
+        self.server.server_close()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.port}/v1"
+
+
+def sse(obj):
+    return f"data: {json.dumps(obj)}\n\n".encode()
+
+
+def delta(body, finish=None):
+    return {"choices": [{"index": 0, "delta": body, "finish_reason": finish}]}
+
+
+def say(text, finish="stop"):
+    return delta({"role": "assistant", "content": text}, finish)
+
+
+def call(name, args, call_id="c1"):
+    return delta({"tool_calls": [{"index": 0, "id": call_id, "type": "function",
+                                  "function": {"name": name, "arguments": args}}]}, "tool_calls")
+
+
+# --------------------------------------------------------------- run helpers
+
+BINARY = None
+WORK = None
+
+
+def shader(colour="0.0, 0.0, 0.0", name="s.glsl", body=None):
+    path = os.path.join(WORK, name)
+    with open(path, "w") as handle:
+        handle.write(body if body is not None else MINIMAL % colour)
+    return path
+
+
+def run(args, env=None, timeout=90, stdin=subprocess.DEVNULL):
+    environment = dict(os.environ)
+    environment.setdefault("SLOPOMATIC_MODEL", "mock-model")
+    if env:
+        environment.update(env)
+    try:
+        done = subprocess.run([BINARY] + args, env=environment, stdin=stdin,
+                              capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Failure(f"timed out after {timeout}s: {' '.join(args)}")
+    return done
+
+
+def png_for(path):
+    return os.path.splitext(path)[0] + ".png"
+
+
+# ------------------------------------------------------------------ scenarios
+
+SCENARIOS = {}
+
+
+def scenario(fn):
+    SCENARIOS[fn.__name__] = fn
+    return fn
+
+
+@scenario
+def render_basic():
+    path = shader("0.2, 0.4, 0.6")
+    done = run(["--size", "160x90", path])
+    check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
+    width, height, _ = read_png(png_for(path))
+    check((width, height) == (160, 90), f"expected 160x90, got {width}x{height}")
+
+
+@scenario
+def orientation():
+    # gl_FragCoord.y grows upward, so the TOP row of the PNG must be white.
+    body = """#version 330 core
+uniform float fTime;
+uniform vec2 v2Resolution;
+layout(location = 0) out vec4 v4FragColor;
+void main() {
+    float top = step(0.5, gl_FragCoord.y / v2Resolution.y);
+    v4FragColor = vec4(top, top, top, 1.0);
+}
+"""
+    path = shader(body=body, name="flip.glsl")
+    check(run(["--size", "32x32", path]).returncode == 0, "render failed")
+    _, _, rows = read_png(png_for(path))
+    check(rows[0][0] > 200, "top row is not white: the PNG is upside down")
+    check(rows[-1][0] < 50, "bottom row is not black: the PNG is upside down")
+
+
+@scenario
+def flat_colour():
+    # Flat colours are exact on any rasteriser, unlike a golden image.
+    path = shader("1.0, 0.0, 0.0")
+    check(run(["--size", "16x16", path]).returncode == 0, "render failed")
+    _, _, rows = read_png(png_for(path))
+    for row in rows:
+        for x in range(0, len(row), 3):
+            check(row[x:x + 3] == b"\xff\x00\x00", f"expected pure red, got {row[x:x+3]!r}")
+
+
+@scenario
+def compile_error_lines():
+    body = ("#version 330 core\n"
+            "uniform float fTime;\n"
+            "layout(location = 0) out vec4 v4FragColor;\n"
+            "void main() {\n"
+            "    v4FragColor = vec4(bogus_symbol, 0.0, 0.0, 1.0);\n"
+            "}\n")
+    path = shader(body=body, name="err.glsl")
+    done = run(["--size", "16x16", path])
+    check(done.returncode == 1, f"expected exit 1, got {done.returncode}")
+    # No preamble is injected, so the driver's line number is the file's.
+    check("0:5(" in done.stderr, f"error not reported on line 5:\n{done.stderr[-400:]}")
+    check(not os.path.exists(png_for(path)), "wrote an image for a broken shader")
+
+
+@scenario
+def time_behaviour():
+    body = """#version 330 core
+uniform float fTime;
+uniform vec2 v2Resolution;
+layout(location = 0) out vec4 v4FragColor;
+void main() { v4FragColor = vec4(fract(fTime), 0.0, 0.0, 1.0); }
+"""
+    path = shader(body=body, name="t.glsl")
+
+    def frame(t):
+        check(run(["--size", "16x16", "--time", t, path]).returncode == 0, "render failed")
+        return open(png_for(path), "rb").read()
+
+    first, again, later = frame("0.25"), frame("0.25"), frame("0.75")
+    check(first == again, "--time is not deterministic")
+    check(first != later, "--time does not change the frame")
+
+
+@scenario
+def cli_matrix():
+    path = shader()
+    cases = [
+        (["--help"], 0, "usage:"),
+        (["--bogus"], 2, "unknown option"),
+        (["--size", "nonsense", path], 2, "bad --size"),
+        (["--retries", "-3", path], 2, "bad --retries"),
+        (["--size"], 2, "needs a value"),
+        ([os.path.join(WORK, "missing.glsl")], 1, "cannot open"),
+        ([path, path], 2, "unexpected extra argument"),
+    ]
+    for args, expected, needle in cases:
+        done = run(args)
+        output = done.stdout + done.stderr
+        check(done.returncode == expected,
+              f"{args}: expected exit {expected}, got {done.returncode}")
+        check(needle in output, f"{args}: missing {needle!r} in output")
+
+
+@scenario
+def broken_no_prompt():
+    path = shader(body="#version 330 core\nvoid main() { nonsense }\n", name="b.glsl")
+    done = run(["--size", "16x16", path])
+    check(done.returncode == 1, f"expected exit 1, got {done.returncode}")
+    check(not os.path.exists(png_for(path)), "wrote an image for a broken shader")
+
+
+@scenario
+def agent_turn():
+    path = shader("0.0, 0.0, 1.0", name="agent.glsl")
+    original = open(path).read()
+
+    def script(n):
+        return {
+            0: [say("Looking. ", None), call("read", "{}")],
+            # Arguments split across chunks, as a real stream does.
+            1: [delta({"tool_calls": [{"index": 0, "id": "e1", "type": "function",
+                                       "function": {"name": "edit", "arguments": ""}}]}),
+                delta({"tool_calls": [{"index": 0, "function": {"arguments":
+                       '{"old_string":"0.0, 0.0, 1.0","new_'}}]}),
+                delta({"tool_calls": [{"index": 0, "function": {"arguments":
+                       'string":"1.0, 1.0, 0.0"}'}}]}),
+                delta({}, "tool_calls")],
+            2: [say("Done!")],            # stops without compiling -> nudge
+            3: [call("compile", "{}")],
+            4: [call("screenshot", "{}")],
+        }.get(n, [say("Now it is yellow.")])
+
+    with MockAPI(script) as api:
+        done = run(["--size", "64x36", "--prompt", "make it yellow", path],
+                   env={"SLOPOMATIC_API_URL": api.url, "SLOPOMATIC_API_KEY": "secret"})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-600:]}")
+
+        first = api.seen[0]
+        check(first["path"].endswith("/chat/completions"), f"bad path {first['path']}")
+        check(first["auth"] == "Bearer secret", "auth header not sent")
+        check(first["stream"] is True, "stream flag not set")
+        check(first["tools"] == ["read", "edit", "write", "compile", "screenshot"],
+              f"unexpected tools {first['tools']}")
+        check(any("not compiled it" in s["last"] for s in api.seen),
+              "no synthetic compile nudge after the model stopped dirty")
+        check(any(s["images"] for s in api.seen), "screenshot never reached the model")
+        check(any(i.startswith("data:image/png;base64") for s in api.seen for i in s["images"]),
+              "screenshot was not a PNG data URL")
+
+    check(open(path).read() != original, "edit was not saved to disk")
+    check("1.0, 1.0, 0.0" in open(path).read(), "edit did not apply")
+    check("Now it is yellow." in done.stderr, "assistant text never reached the sink")
+    _, _, rows = read_png(png_for(path))
+    check(rows[0][:3] == b"\xff\xff\x00", f"expected yellow, got {rows[0][:3]!r}")
+
+
+@scenario
+def agent_no_vision():
+    path = shader(name="nv.glsl")
+    with MockAPI(lambda n: [say("ok")]) as api:
+        done = run(["--size", "16x16", "--no-vision", "--prompt", "hi", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-300:]}")
+        check(api.seen[0]["tools"] == ["read", "edit", "write", "compile"],
+              f"screenshot should be withheld, got {api.seen[0]['tools']}")
+
+
+@scenario
+def agent_repairs_shader():
+    # Broken at startup: fatal without a prompt, fixable with one.
+    body = "#version 330 core\nvoid main() { nonsense }\n"
+    path = shader(body=body, name="fix.glsl")
+    good = MINIMAL % "0.0, 1.0, 0.0"
+
+    def script(n):
+        return [call("write", json.dumps({"content": good}))] if n == 0 else \
+               ([call("compile", "{}")] if n == 1 else [say("Fixed.")])
+
+    with MockAPI(script) as api:
+        done = run(["--size", "16x16", "--prompt", "fix it", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-600:]}")
+        check("does not compile" in done.stderr, "did not report the broken startup shader")
+    _, _, rows = read_png(png_for(path))
+    check(rows[0][:3] == b"\x00\xff\x00", f"expected green, got {rows[0][:3]!r}")
+
+
+@scenario
+def agent_http_400():
+    path = shader(name="e400.glsl")
+    with MockAPI(lambda n: ("status", 400, '{"error":{"message":"nope"}}')) as api:
+        start = time.time()
+        done = run(["--size", "16x16", "--prompt", "hi", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        elapsed = time.time() - start
+        check(done.returncode == 1, f"expected exit 1, got {done.returncode}")
+        check(elapsed < 15, f"a 4xx must fail fast, took {elapsed:.1f}s")
+        check(len(api.seen) == 1, f"a 4xx must not be retried, saw {len(api.seen)} requests")
+    check(not os.path.exists(png_for(path)), "wrote an image after a failed turn")
+
+
+@scenario
+def agent_retry_503():
+    path = shader(name="e503.glsl")
+
+    def script(n):
+        return ("status", 503, "busy") if n == 0 else [say("recovered")]
+
+    with MockAPI(script) as api:
+        done = run(["--size", "16x16", "--prompt", "hi", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
+        check(len(api.seen) == 2, f"expected a retry, saw {len(api.seen)} requests")
+        check("recovered" in done.stderr, "did not recover")
+
+
+@scenario
+def agent_non_streaming():
+    path = shader(name="ns.glsl")
+    body = json.dumps({"choices": [{"index": 0, "finish_reason": "stop",
+                                    "message": {"role": "assistant",
+                                                "content": "whole body reply"}}]})
+    with MockAPI(lambda n: ("status", 200, body)) as api:
+        done = run(["--size", "16x16", "--prompt", "hi", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
+        check("whole body reply" in done.stderr, "non-streaming fallback did not parse")
+
+
+@scenario
+def agent_retry_budget():
+    path = shader(name="budget.glsl")
+    with MockAPI(lambda n: ("status", 503, "still busy")) as api:
+        start = time.time()
+        done = run(["--size", "16x16", "--retries", "1", "--prompt", "hi", path],
+                   env={"SLOPOMATIC_API_URL": api.url}, timeout=60)
+        elapsed = time.time() - start
+        check(done.returncode == 1, f"expected exit 1, got {done.returncode}")
+        check(elapsed < 30, f"budget of 1 should give up quickly, took {elapsed:.1f}s")
+        check(len(api.seen) == 2, f"expected 2 attempts, saw {len(api.seen)}")
+        # stdin is not a tty here, so it must not block waiting for an answer.
+        check("resume" in done.stderr, "no guidance on how to resume")
+    check(not os.path.exists(png_for(path)), "wrote an image after giving up")
+
+
+def _cancel(extra_env=None, allow_skip=False):
+    path = shader(name="cancel.glsl")
+    with MockAPI(lambda n: ["SLOW"]) as api:
+        env = dict(os.environ)
+        env.update({"SLOPOMATIC_API_URL": api.url, "SLOPOMATIC_MODEL": "m"})
+        if extra_env:
+            env.update(extra_env)
+        child = subprocess.Popen([BINARY, "--size", "32x32", "--prompt", "go", path],
+                                 env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        time.sleep(3)
+        if child.poll() is not None:
+            # It is safe to read only now: the process has exited, so this
+            # cannot deadlock on a pipe nobody is draining.
+            early = child.stderr.read() or ""
+            if allow_skip and "No available video device" in early:
+                print("no usable video driver here", file=sys.stderr)
+                sys.exit(SKIP)
+            raise Failure(f"exited before it could be cancelled: {early[-300:]}")
+
+        # SIGTERM, not SIGINT: a shell hands background children an inherited
+        # SIG_IGN for SIGINT, which would make this test lie.
+        start = time.time()
+        child.send_signal(signal.SIGTERM)
+        try:
+            child.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            raise Failure("did not stop within 15s of SIGTERM: cancellation is broken")
+        elapsed = time.time() - start
+        check(elapsed < 10, f"took {elapsed:.1f}s to stop; the request was not aborted")
+    check(not os.path.exists(png_for(path)), "wrote an image for a cancelled turn")
+
+
+@scenario
+def cancel_midstream():
+    _cancel()
+
+
+@scenario
+def cancel_windowed():
+    # slopomatic never exits on its own, so availability cannot be smoke-tested
+    # by running it: _cancel detects a missing video driver from an early exit.
+    _cancel(extra_env={"SDL_VIDEODRIVER": "offscreen"}, allow_skip=True)
+
+
+# ----------------------------------------------------------------------- main
+
+def main():
+    global BINARY, WORK
+    if len(sys.argv) != 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    name, BINARY = sys.argv[1], sys.argv[2]
+    if name not in SCENARIOS:
+        print(f"unknown scenario {name}", file=sys.stderr)
+        return 2
+
+    with tempfile.TemporaryDirectory(prefix="slop-it-") as work:
+        WORK = work
+        try:
+            SCENARIOS[name]()
+        except Failure as failure:
+            print(f"FAIL {name}: {failure}", file=sys.stderr)
+            return 1
+    print(f"ok {name}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

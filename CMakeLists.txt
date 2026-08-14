@@ -13,9 +13,13 @@ endif()
 
 option(SLOP_BUILD_WINDOWED "Build the windowed slopomatic binary" ON)
 option(SLOP_BUILD_HEADLESS "Build the headless headslop binary" ON)
+option(SLOP_BUILD_TESTS    "Build the test suite" ON)
 option(SLOP_WERROR         "Treat warnings as errors" ON)
-option(SLOP_SANITIZERS     "Enable ASan+UBSan in Debug builds" ON)
 set(SLOP_SDL3_TAG "release-3.4.14" CACHE STRING "SDL3 git tag to fetch")
+
+# address (+UB) and thread cannot coexist in one binary, so this is a choice.
+set(SLOP_SANITIZER "address" CACHE STRING "Sanitizer for Debug builds: address, thread, none")
+set_property(CACHE SLOP_SANITIZER PROPERTY STRINGS address thread none)
 
 # ---------------------------------------------------------------- build flags
 
@@ -23,11 +27,22 @@ add_library(slop_flags INTERFACE)
 target_compile_options(slop_flags INTERFACE
   -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wdouble-promotion
   $<$<BOOL:${SLOP_WERROR}>:-Werror>)
-if(SLOP_SANITIZERS)
-  target_compile_options(slop_flags INTERFACE
-    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
-  target_link_options(slop_flags INTERFACE
-    $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+if(SLOP_SANITIZER STREQUAL "address")
+  # -fno-sanitize-recover matters: without it UBSan prints and carries on, so a
+  # test can pass straight through undefined behaviour.
+  set(SLOP_SAN_FLAGS -fsanitize=address,undefined -fno-sanitize-recover=undefined
+                     -fno-omit-frame-pointer)
+elseif(SLOP_SANITIZER STREQUAL "thread")
+  set(SLOP_SAN_FLAGS -fsanitize=thread -fno-omit-frame-pointer)
+elseif(SLOP_SANITIZER STREQUAL "none")
+  set(SLOP_SAN_FLAGS "")
+else()
+  message(FATAL_ERROR "SLOP_SANITIZER must be address, thread or none")
+endif()
+
+if(SLOP_SAN_FLAGS)
+  target_compile_options(slop_flags INTERFACE $<$<CONFIG:Debug>:${SLOP_SAN_FLAGS}>)
+  target_link_options(slop_flags INTERFACE $<$<CONFIG:Debug>:${SLOP_SAN_FLAGS}>)
 endif()
 
 # --------------------------------------------------------------- third party
@@ -141,4 +156,11 @@ if(SLOP_BUILD_WINDOWED)
 
   add_executable(slopomatic src/app/main_windowed.cpp)
   target_link_libraries(slopomatic PRIVATE slop_app slop_platform_sdl)
+endif()
+
+# --------------------------------------------------------------------- tests
+
+if(SLOP_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
 endif()

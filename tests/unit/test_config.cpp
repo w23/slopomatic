@@ -1,0 +1,157 @@
+#include <doctest/doctest.h>
+
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include "config.hpp"
+
+using namespace slop;
+
+namespace {
+
+Result<CliResult> parse(Mode mode, std::vector<std::string> args) {
+    std::vector<char*> argv;
+    std::string program = "slopomatic";
+    argv.push_back(program.data());
+    for (auto& arg : args) argv.push_back(arg.data());
+    return parse_args(mode, static_cast<int>(argv.size()), argv.data());
+}
+
+void clear_env() {
+    for (const char* name : {"SLOPOMATIC_API_URL", "SLOPOMATIC_API_KEY", "SLOPOMATIC_MODEL",
+                             "OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_API_KEY",
+                             "OPENAI_MODEL"})
+        ::unsetenv(name);
+}
+
+}  // namespace
+
+TEST_CASE("defaults differ per binary") {
+    clear_env();
+
+    auto headless = parse(Mode::Headless, {});
+    REQUIRE(headless.has_value());
+    CHECK(headless->config.width == 1920);
+    CHECK(headless->config.height == 1080);
+    CHECK(headless->config.shader == "shader.glsl");
+    CHECK(headless->config.vision);
+    CHECK(headless->config.retries == 5);
+
+    auto windowed = parse(Mode::Windowed, {});
+    REQUIRE(windowed.has_value());
+    CHECK(windowed->config.width == 1280);
+    CHECK(windowed->config.height == 720);
+}
+
+TEST_CASE("--size parsing") {
+    clear_env();
+    SUBCASE("valid") {
+        auto parsed = parse(Mode::Headless, {"--size", "640x360"});
+        REQUIRE(parsed.has_value());
+        CHECK(parsed->config.width == 640);
+        CHECK(parsed->config.height == 360);
+    }
+    SUBCASE("rejects junk") {
+        CHECK_FALSE(parse(Mode::Headless, {"--size", "640"}).has_value());
+        CHECK_FALSE(parse(Mode::Headless, {"--size", "640x"}).has_value());
+        CHECK_FALSE(parse(Mode::Headless, {"--size", "0x10"}).has_value());
+        CHECK_FALSE(parse(Mode::Headless, {"--size", "-4x10"}).has_value());
+        CHECK_FALSE(parse(Mode::Headless, {"--size", "12x34junk"}).has_value());
+    }
+    SUBCASE("needs a value") {
+        CHECK_FALSE(parse(Mode::Headless, {"--size"}).has_value());
+    }
+}
+
+TEST_CASE("--time is headless-only") {
+    clear_env();
+    auto headless = parse(Mode::Headless, {"--time", "2.5"});
+    REQUIRE(headless.has_value());
+    CHECK(headless->config.time == doctest::Approx(2.5));
+
+    CHECK_FALSE(parse(Mode::Windowed, {"--time", "2.5"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--time", "later"}).has_value());
+}
+
+TEST_CASE("--retries must be non-negative") {
+    clear_env();
+    auto parsed = parse(Mode::Headless, {"--retries", "0"});
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->config.retries == 0);
+    CHECK_FALSE(parse(Mode::Headless, {"--retries", "-3"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--retries", "many"}).has_value());
+}
+
+TEST_CASE("positional shader path, and -- stops option parsing") {
+    clear_env();
+
+    auto one = parse(Mode::Headless, {"my.glsl"});
+    REQUIRE(one.has_value());
+    CHECK(one->config.shader == "my.glsl");
+
+    CHECK_FALSE(parse(Mode::Headless, {"a.glsl", "b.glsl"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--bogus"}).has_value());
+
+    // A file whose name begins with a dash is reachable only after --.
+    auto dashed = parse(Mode::Headless, {"--", "--weird.glsl"});
+    REQUIRE(dashed.has_value());
+    CHECK(dashed->config.shader == "--weird.glsl");
+}
+
+TEST_CASE("--help short-circuits without erroring") {
+    clear_env();
+    auto parsed = parse(Mode::Headless, {"--help", "--bogus-would-fail"});
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->help_requested);
+    CHECK_FALSE(usage(Mode::Headless).empty());
+    CHECK(usage(Mode::Headless).find("--time") != std::string::npos);
+    CHECK(usage(Mode::Windowed).find("--time") == std::string::npos);
+}
+
+TEST_CASE("--no-vision and --prompt") {
+    clear_env();
+    auto parsed = parse(Mode::Headless, {"--no-vision", "--prompt", "make it red"});
+    REQUIRE(parsed.has_value());
+    CHECK_FALSE(parsed->config.vision);
+    REQUIRE(parsed->config.prompt.has_value());
+    CHECK(*parsed->config.prompt == "make it red");
+    CHECK_FALSE(parse(Mode::Headless, {"--prompt"}).has_value());
+}
+
+TEST_CASE("SLOPOMATIC_* wins over the OPENAI_* fallbacks") {
+    clear_env();
+    ::setenv("OPENAI_BASE_URL", "http://fallback/v1", 1);
+    ::setenv("OPENAI_API_KEY", "fallback-key", 1);
+    ::setenv("OPENAI_MODEL", "fallback-model", 1);
+
+    SUBCASE("fallback used when the preferred name is unset") {
+        auto parsed = parse(Mode::Headless, {});
+        REQUIRE(parsed.has_value());
+        CHECK(parsed->config.api.url == "http://fallback/v1");
+        CHECK(parsed->config.api.key == "fallback-key");
+        CHECK(parsed->config.api.model == "fallback-model");
+    }
+
+    SUBCASE("preferred name wins") {
+        ::setenv("SLOPOMATIC_API_URL", "http://preferred/v1", 1);
+        ::setenv("SLOPOMATIC_MODEL", "preferred-model", 1);
+        auto parsed = parse(Mode::Headless, {});
+        REQUIRE(parsed.has_value());
+        CHECK(parsed->config.api.url == "http://preferred/v1");
+        CHECK(parsed->config.api.model == "preferred-model");
+    }
+
+    clear_env();
+}
+
+TEST_CASE("png_path swaps the extension") {
+    clear_env();
+    auto parsed = parse(Mode::Headless, {"/tmp/dir/tunnel.glsl"});
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->config.png_path() == std::filesystem::path("/tmp/dir/tunnel.png"));
+
+    auto bare = parse(Mode::Headless, {"noext"});
+    REQUIRE(bare.has_value());
+    CHECK(bare->config.png_path() == std::filesystem::path("noext.png"));
+}

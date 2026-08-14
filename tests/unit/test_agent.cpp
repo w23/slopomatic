@@ -1,0 +1,364 @@
+#include <doctest/doctest.h>
+
+#include <nlohmann/json.hpp>
+
+#include <string>
+
+#include "agent/loop.hpp"
+#include "fakes.hpp"
+#include "support.hpp"
+
+using namespace slop;
+using json = nlohmann::json;
+using slop::test::FakeRender;
+using slop::test::RecordingObserver;
+using slop::test::ScriptedTransport;
+using Step = slop::test::ScriptedTransport::Step;
+using slop::test::TempDir;
+
+namespace {
+
+std::string text_chunk(const std::string& content, const char* finish = "stop") {
+    return json{{"choices", json::array({{{"index", 0},
+                                          {"delta", {{"content", content}}},
+                                          {"finish_reason", finish}}})}}
+        .dump();
+}
+
+std::string call_chunk(const std::string& id, const std::string& name,
+                       const std::string& arguments) {
+    return json{{"choices", json::array({{{"index", 0},
+                                          {"delta", {{"tool_calls", json::array({
+                                              {{"index", 0},
+                                               {"id", id},
+                                               {"type", "function"},
+                                               {"function", {{"name", name},
+                                                             {"arguments", arguments}}}}})}}},
+                                          {"finish_reason", "tool_calls"}}})}}
+        .dump();
+}
+
+AgentOptions fast_options() {
+    AgentOptions options;
+    options.base_url = "http://test.invalid/v1";
+    options.model = "test-model";
+    options.retry_delay_seconds = 0;  // tests must not sleep
+    return options;
+}
+
+// Every request body the agent sent, parsed.
+std::vector<json> sent(const ScriptedTransport& transport) {
+    std::vector<json> parsed;
+    for (const auto& body : transport.requests) parsed.push_back(json::parse(body));
+    return parsed;
+}
+
+}  // namespace
+
+TEST_CASE("a plain answer with no tool calls ends the turn") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    ScriptedTransport transport{{Step::stream({text_chunk("nothing to do")})}};
+
+    Agent agent(fast_options(), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("hello").has_value());
+
+    CHECK(transport.requests.size() == 1);
+    CHECK(observer.text() == "nothing to do");
+    CHECK(observer.count(AgentEvent::Kind::TurnEnd) == 1);
+    CHECK(render.compiles == 0);
+
+    // System prompt first, then the user message.
+    const auto messages = sent(transport)[0]["messages"];
+    CHECK(messages[0]["role"] == "system");
+    CHECK(messages[1]["content"] == "hello");
+}
+
+TEST_CASE("tool calls are dispatched and their results fed back") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "colour = RED;\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+
+    ScriptedTransport transport{{
+        Step::stream({call_chunk("c1", "edit", R"({"old_string":"RED","new_string":"GREEN"})")}),
+        Step::stream({call_chunk("c2", "compile", "{}")}),
+        Step::stream({text_chunk("done")}),
+    }};
+
+    Agent agent(fast_options(), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("make it green").has_value());
+
+    CHECK(store->source() == "colour = GREEN;\n");
+    CHECK(render.compiles == 1);
+    CHECK(observer.count(AgentEvent::Kind::ToolCall) == 2);
+    CHECK(observer.count(AgentEvent::Kind::ToolResult) == 2);
+
+    // The tool result must come back attached to the id the model used.
+    const auto second = sent(transport)[1]["messages"];
+    const auto& tool_message = second[second.size() - 1];
+    CHECK(tool_message["role"] == "tool");
+    CHECK(tool_message["tool_call_id"] == "c1");
+}
+
+TEST_CASE("stopping with uncompiled edits earns a synthetic user nudge") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "colour = RED;\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+
+    ScriptedTransport transport{{
+        Step::stream({call_chunk("c1", "edit", R"({"old_string":"RED","new_string":"BLUE"})")}),
+        Step::stream({text_chunk("all done!")}),   // stops without compiling
+        Step::stream({call_chunk("c2", "compile", "{}")}),
+        Step::stream({text_chunk("now really done")}),
+    }};
+
+    Agent agent(fast_options(), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("make it blue").has_value());
+
+    CHECK(render.compiles == 1);
+    const auto third = sent(transport)[2]["messages"];
+    const auto& nudge = third[third.size() - 1];
+    CHECK(nudge["role"] == "user");  // never a fabricated assistant tool_call
+    CHECK(std::string(nudge["content"]).find("not compiled it") != std::string::npos);
+}
+
+TEST_CASE("no nudge when the model made no edits") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    ScriptedTransport transport{{
+        Step::stream({call_chunk("c1", "read", "{}")}),
+        Step::stream({text_chunk("it is a tunnel")}),
+    }};
+
+    Agent agent(fast_options(), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("what is it?").has_value());
+    CHECK(transport.requests.size() == 2);  // no extra round trip
+}
+
+TEST_CASE("a screenshot travels as an image on a following user message") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    ScriptedTransport transport{{
+        Step::stream({call_chunk("c1", "screenshot", "{}")}),
+        Step::stream({text_chunk("looks right")}),
+    }};
+
+    Agent agent(fast_options(), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("check it").has_value());
+
+    const auto messages = sent(transport)[1]["messages"];
+    const auto& last = messages[messages.size() - 1];
+    CHECK(last["role"] == "user");
+    REQUIRE(last["content"].is_array());
+    CHECK(last["content"][1]["type"] == "image_url");
+    const std::string url = last["content"][1]["image_url"]["url"];
+    CHECK(url.starts_with("data:image/png;base64,iVBOR"));  // a real PNG header
+
+    // Ephemeral: the image must be gone from history once the turn ends.
+    for (const auto& message : agent.history()) CHECK(message.image_png_base64.empty());
+}
+
+TEST_CASE("vision off withholds the screenshot tool from the request") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    ScriptedTransport transport{{Step::stream({text_chunk("ok")})}};
+
+    auto options = fast_options();
+    options.vision = false;
+    Agent agent(std::move(options), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("hi").has_value());
+
+    const auto tools = sent(transport)[0]["tools"];
+    CHECK(tools.size() == 4);
+    for (const auto& tool : tools) CHECK(tool["function"]["name"] != "screenshot");
+}
+
+TEST_CASE("a 4xx fails immediately; retrying a bad request can never help") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    ScriptedTransport transport{{Step::http_error(400)}};
+
+    Agent agent(fast_options(), *store, render, observer, transport);
+    const auto status = agent.run_turn("hi");
+    REQUIRE_FALSE(status.has_value());
+    CHECK(status.error().message.find("400") != std::string::npos);
+    CHECK(transport.requests.size() == 1);
+    CHECK(observer.retry_asks == 0);
+}
+
+TEST_CASE("transport failures retry within budget and recover") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    ScriptedTransport transport{{
+        Step::dropped(),   // transport failure
+        Step::http_error(503),         // server error
+        Step::stream({text_chunk("recovered")}),
+    }};
+
+    auto options = fast_options();
+    options.max_retries = 5;
+    Agent agent(std::move(options), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("hi").has_value());
+
+    CHECK(transport.requests.size() == 3);
+    CHECK(observer.retry_asks == 0);  // never had to ask
+    CHECK(observer.count(AgentEvent::Kind::Error) == 2);
+}
+
+TEST_CASE("exhausting the budget asks, and declining explains how to resume") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    ScriptedTransport transport{{Step::http_error(503), Step::http_error(503), Step::http_error(503)}};
+
+    auto options = fast_options();
+    options.max_retries = 1;
+    Agent agent(std::move(options), *store, render, observer, transport);
+
+    const auto status = agent.run_turn("hi");
+    REQUIRE_FALSE(status.has_value());
+    CHECK(observer.retry_asks == 1);
+    CHECK(status.error().message.find("resume") != std::string::npos);
+    CHECK(transport.requests.size() == 2);  // budget of 1 means two attempts
+}
+
+TEST_CASE("answering yes grants a fresh budget and resumes the same turn") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    observer.retry_answer = true;
+
+    ScriptedTransport transport{{
+        Step::stream({call_chunk("c1", "read", "{}")}),  // real work, then failures
+        Step::http_error(503),
+        Step::http_error(503),
+        Step::stream({text_chunk("carried on")}),
+    }};
+
+    auto options = fast_options();
+    options.max_retries = 1;
+    Agent agent(std::move(options), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("hi").has_value());
+
+    CHECK(observer.retry_asks == 1);
+    // The resumed request still carries the earlier tool call and its result:
+    // a resume, not a restart.
+    const auto resumed = sent(transport).back()["messages"];
+    bool has_tool_result = false;
+    for (const auto& message : resumed)
+        if (message["role"] == "tool") has_tool_result = true;
+    CHECK(has_tool_result);
+}
+
+TEST_CASE("a looping model is stopped by max_iterations") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+
+    ScriptedTransport transport;
+    for (int i = 0; i < 20; ++i) transport.steps.push_back(Step::stream({call_chunk("c", "read", "{}")}));
+
+    auto options = fast_options();
+    options.max_iterations = 4;
+    Agent agent(std::move(options), *store, render, observer, transport);
+
+    const auto status = agent.run_turn("spin");
+    REQUIRE_FALSE(status.has_value());
+    CHECK(status.error().message.find("gave up after 4") != std::string::npos);
+    CHECK(transport.requests.size() == 4);
+}
+
+TEST_CASE("cancellation ends the turn without another request") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    ScriptedTransport transport{{Step::stream({text_chunk("never sent")})}};
+
+    CancelToken cancel;
+    cancel.cancel();
+    Agent agent(fast_options(), *store, render, observer, transport, &cancel);
+
+    const auto status = agent.run_turn("hi");
+    REQUIRE_FALSE(status.has_value());
+    CHECK(status.error().message == Agent::kCancelled);
+    CHECK(transport.requests.empty());
+}
+
+TEST_CASE("a server that ignores stream:true is still understood") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+
+    const std::string whole_body = json{{"choices", json::array({{{"index", 0},
+                                                {"finish_reason", "stop"},
+                                                {"message", {{"role", "assistant"},
+                                                             {"content", "no streaming here"}}}}})}}
+                                  .dump();
+    ScriptedTransport transport{{Step::whole_body(whole_body)}};
+
+    Agent agent(fast_options(), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("hi").has_value());
+    CHECK(observer.text() == "no streaming here");
+}
+
+TEST_CASE("the endpoint URL is built without doubling the path") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+
+    auto endpoint_for = [&](const std::string& base) {
+        FakeRender render{&*store};
+        RecordingObserver observer;
+        ScriptedTransport transport{{Step::stream({text_chunk("ok")})}};
+        auto options = fast_options();
+        options.base_url = base;
+        // The transport records the body, not the URL, so capture it here.
+        struct UrlSpy : HttpTransport {
+            std::string url;
+            HttpResult post_sse(const HttpRequest& request, const SseCallback&) override {
+                url = request.url;
+                return std::unexpected(HttpError{400, "stop here", false});
+            }
+        } spy;
+        Agent agent(std::move(options), *store, render, observer, spy);
+        (void)agent.run_turn("hi");
+        return spy.url;
+    };
+
+    CHECK(endpoint_for("http://h/v1") == "http://h/v1/chat/completions");
+    CHECK(endpoint_for("http://h/v1/") == "http://h/v1/chat/completions");
+    CHECK(endpoint_for("http://h/v1///") == "http://h/v1/chat/completions");
+    CHECK(endpoint_for("http://h/v1/chat/completions") == "http://h/v1/chat/completions");
+}

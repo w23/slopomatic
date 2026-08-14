@@ -1,0 +1,178 @@
+#include <doctest/doctest.h>
+
+#include <nlohmann/json.hpp>
+
+#include <string>
+#include <vector>
+
+#include "agent/chat.hpp"
+
+using namespace slop;
+using json = nlohmann::json;
+
+namespace {
+
+std::string chunk(const json& delta, const char* finish = nullptr) {
+    json choice{{"index", 0}, {"delta", delta}};
+    choice["finish_reason"] = finish ? json(finish) : json(nullptr);
+    return json{{"choices", json::array({choice})}}.dump();
+}
+
+}  // namespace
+
+TEST_CASE("build_request_json produces the expected wire shape") {
+    std::vector<Message> history{
+        {Role::System, "be brief", {}, {}, {}},
+        {Role::User, "make it red", {}, {}, {}},
+    };
+    std::vector<ToolSpec> tools{
+        {"compile", "compile it", R"({"type":"object","properties":{},"required":[]})"}};
+
+    const auto request = json::parse(build_request_json("m1", history, tools));
+
+    CHECK(request["model"] == "m1");
+    CHECK(request["stream"] == true);
+    CHECK(request["tool_choice"] == "auto");
+    REQUIRE(request["messages"].size() == 2);
+    CHECK(request["messages"][0]["role"] == "system");
+    CHECK(request["messages"][1]["content"] == "make it red");
+    REQUIRE(request["tools"].size() == 1);
+    CHECK(request["tools"][0]["type"] == "function");
+    CHECK(request["tools"][0]["function"]["name"] == "compile");
+    // The schema must be embedded as an object, not as a string.
+    CHECK(request["tools"][0]["function"]["parameters"].is_object());
+}
+
+TEST_CASE("tool calls and tool results serialise the way the API expects") {
+    std::vector<Message> history{
+        {Role::Assistant, "", {{"call_1", "edit", R"({"old_string":"a"})"}}, {}, {}},
+        {Role::Tool, "replaced 1", {}, "call_1", {}},
+    };
+    const auto request = json::parse(build_request_json("m", history, {}));
+
+    const auto& assistant = request["messages"][0];
+    REQUIRE(assistant["tool_calls"].size() == 1);
+    CHECK(assistant["tool_calls"][0]["id"] == "call_1");
+    CHECK(assistant["tool_calls"][0]["function"]["name"] == "edit");
+    // Arguments travel as a JSON *string*, not as a nested object.
+    CHECK(assistant["tool_calls"][0]["function"]["arguments"].is_string());
+    // Some servers reject a null content next to tool_calls.
+    CHECK(assistant["content"].is_string());
+
+    const auto& tool = request["messages"][1];
+    CHECK(tool["role"] == "tool");
+    CHECK(tool["tool_call_id"] == "call_1");
+    CHECK(tool["content"] == "replaced 1");
+
+    // No tools advertised means the key is absent entirely.
+    CHECK(request.find("tools") == request.end());
+}
+
+TEST_CASE("an image rides on a user message as content parts") {
+    std::vector<Message> history{{Role::User, "have a look", {}, {}, "QUJD"}};
+    const auto request = json::parse(build_request_json("m", history, {}));
+
+    const auto& content = request["messages"][0]["content"];
+    REQUIRE(content.is_array());
+    REQUIRE(content.size() == 2);
+    CHECK(content[0]["type"] == "text");
+    CHECK(content[1]["type"] == "image_url");
+    CHECK(content[1]["image_url"]["url"] == "data:image/png;base64,QUJD");
+}
+
+TEST_CASE("StreamParser accumulates text and reports finish_reason") {
+    std::string streamed;
+    StreamParser parser([&](std::string_view delta) { streamed += delta; });
+
+    REQUIRE(parser.feed(chunk({{"role", "assistant"}, {"content", "Hel"}})).has_value());
+    REQUIRE(parser.feed(chunk({{"content", "lo"}}, "stop")).has_value());
+    REQUIRE(parser.feed("[DONE]").has_value());
+
+    CHECK(parser.done());
+    const Reply reply = parser.take();
+    CHECK(reply.text == "Hello");
+    CHECK(streamed == "Hello");
+    CHECK(reply.finish_reason == "stop");
+    CHECK(reply.tool_calls.empty());
+}
+
+TEST_CASE("StreamParser stitches tool call arguments split across chunks") {
+    StreamParser parser([](std::string_view) {});
+
+    parser.feed(chunk({{"tool_calls", json::array({{{"index", 0},
+                                                    {"id", "call_a"},
+                                                    {"type", "function"},
+                                                    {"function", {{"name", "edit"}, {"arguments", ""}}}}})}}));
+    parser.feed(chunk({{"tool_calls", json::array({{{"index", 0},
+                                                    {"function", {{"arguments", R"({"old_st)"}}}}})}}));
+    parser.feed(chunk({{"tool_calls", json::array({{{"index", 0},
+                                                    {"function", {{"arguments", R"(ring":"a"})"}}}}})}}));
+    parser.feed(chunk({}, "tool_calls"));
+
+    const Reply reply = parser.take();
+    REQUIRE(reply.tool_calls.size() == 1);
+    CHECK(reply.tool_calls[0].id == "call_a");
+    CHECK(reply.tool_calls[0].name == "edit");
+    CHECK(reply.tool_calls[0].arguments == R"({"old_string":"a"})");
+    CHECK(reply.finish_reason == "tool_calls");
+}
+
+TEST_CASE("StreamParser keeps parallel tool calls apart by index") {
+    StreamParser parser([](std::string_view) {});
+    parser.feed(chunk({{"tool_calls", json::array({
+        {{"index", 0}, {"id", "a"}, {"function", {{"name", "read"}, {"arguments", "{}"}}}},
+        {{"index", 1}, {"id", "b"}, {"function", {{"name", "compile"}, {"arguments", "{"}}}}})}}));
+    parser.feed(chunk({{"tool_calls", json::array({
+        {{"index", 1}, {"function", {{"arguments", "}"}}}}})}}));
+
+    const Reply reply = parser.take();
+    REQUIRE(reply.tool_calls.size() == 2);
+    CHECK(reply.tool_calls[0].name == "read");
+    CHECK(reply.tool_calls[1].name == "compile");
+    CHECK(reply.tool_calls[1].arguments == "{}");
+}
+
+TEST_CASE("StreamParser surfaces an API error object as a failure") {
+    StreamParser parser([](std::string_view) {});
+    const auto status =
+        parser.feed(R"({"error":{"message":"context length exceeded","type":"invalid_request"}})");
+    REQUIRE_FALSE(status.has_value());
+    CHECK(status.error().message.find("context length exceeded") != std::string::npos);
+}
+
+TEST_CASE("StreamParser rejects malformed JSON instead of ignoring it") {
+    StreamParser parser([](std::string_view) {});
+    CHECK_FALSE(parser.feed("{not json").has_value());
+}
+
+TEST_CASE("StreamParser tolerates chunks with no choices") {
+    StreamParser parser([](std::string_view) {});
+    CHECK(parser.feed(R"({"choices":[]})").has_value());
+    CHECK(parser.feed(R"({"id":"x","object":"chat.completion.chunk"})").has_value());
+}
+
+TEST_CASE("parse_non_streaming reads a whole-body response") {
+    const std::string body = json{{"choices", json::array({{
+        {"index", 0},
+        {"finish_reason", "tool_calls"},
+        {"message", {{"role", "assistant"},
+                     {"content", "on it"},
+                     {"tool_calls", json::array({{{"id", "c1"},
+                                                  {"type", "function"},
+                                                  {"function", {{"name", "compile"},
+                                                                {"arguments", "{}"}}}}})}}}}})}}
+                                 .dump();
+
+    auto reply = parse_non_streaming(body);
+    REQUIRE(reply.has_value());
+    CHECK(reply->text == "on it");
+    CHECK(reply->finish_reason == "tool_calls");
+    REQUIRE(reply->tool_calls.size() == 1);
+    CHECK(reply->tool_calls[0].name == "compile");
+}
+
+TEST_CASE("parse_non_streaming reports errors rather than returning an empty reply") {
+    CHECK_FALSE(parse_non_streaming(R"({"error":{"message":"nope"}})").has_value());
+    CHECK_FALSE(parse_non_streaming(R"({"choices":[]})").has_value());
+    CHECK_FALSE(parse_non_streaming("garbage").has_value());
+}
