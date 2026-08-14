@@ -19,6 +19,7 @@ Status run_single_prompt(const Config& config, ShaderStore& store, RenderControl
     options.api_key = config.api.key;
     options.model = config.api.model;
     options.vision = config.vision;
+    options.max_retries = config.retries;
 
     log::info("model {} at {}{}", options.model, options.base_url,
               options.vision ? "" : " (vision off)");

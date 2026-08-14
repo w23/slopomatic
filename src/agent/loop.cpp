@@ -59,10 +59,12 @@ Result<Reply> Agent::request_completion() {
     if (!options_.api_key.empty())
         request.headers.push_back("Authorization: Bearer " + options_.api_key);
 
+    int attempts = 0;
     for (;;) {
         StreamParser parser([this](std::string_view delta) { observer_.on_assistant_delta(delta); });
         Status stream_status;
 
+        ++attempts;
         auto response = transport_.post_sse(request, [&](std::string_view payload) {
             if (!stream_status) return;  // already failed; drain the rest quietly
             stream_status = parser.feed(payload);
@@ -73,10 +75,21 @@ Result<Reply> Agent::request_completion() {
             if (!error.retryable())
                 return fail("HTTP {}: {}", error.status, error.message);
 
-            observer_.on_error(std::format("request failed ({}), retrying in {}s: {}",
-                                           error.status == 0 ? std::string("transport")
-                                                             : std::to_string(error.status),
-                                           options_.retry_delay_seconds, error.message));
+            const std::string what =
+                std::format("{}: {}",
+                            error.status == 0 ? std::string("transport") : std::to_string(error.status),
+                            error.message);
+
+            // A failed request leaves the history untouched, so asking the user
+            // costs nothing: answering yes resumes this very request.
+            if (attempts > options_.max_retries && !observer_.on_retry_exhausted(what, attempts))
+                return fail("gave up after {} attempt(s) ({}). Re-run the same command to "
+                            "resume; the shader file still holds the last version that compiled.",
+                            attempts, what);
+            if (attempts > options_.max_retries) attempts = 0;  // fresh budget
+
+            observer_.on_error(std::format("request failed ({}), retrying in {}s", what,
+                                           options_.retry_delay_seconds));
             std::this_thread::sleep_for(std::chrono::seconds(options_.retry_delay_seconds));
             continue;
         }

@@ -46,8 +46,11 @@ std::string usage(Mode mode) {
         "\n"
         "  --size WxH        {}\n"
         "{}"
-        "  --prompt TEXT     run one AI prompt against the shader (phase 2)\n"
+        "  --prompt TEXT     run one AI prompt against the shader\n"
         "  --no-vision       do not send screenshots to the model\n"
+        "  --retries N       consecutive failures per request before asking\n"
+        "                    whether to keep going (default 5; 0 fails at once).\n"
+        "                    Asks on the terminal; in a pipe or CI it just fails.\n"
         "  -v, --verbose     debug logging\n"
         "  -h, --help        this text\n"
         "\n"
@@ -109,6 +112,11 @@ Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
             char* end = nullptr;
             config.time = std::strtof(text.c_str(), &end);
             if (end == text.c_str() || *end != '\0') return fail("bad --time '{}'", text);
+        } else if (!no_more_options && arg == "--retries") {
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            if (!parse_int(*value, config.retries) || config.retries < 0)
+                return fail("bad --retries '{}', expected a non-negative integer", *value);
         } else if (!no_more_options && arg == "--prompt") {
             auto value = value_for(arg);
             if (!value) return std::unexpected(value.error());

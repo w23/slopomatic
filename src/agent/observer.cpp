@@ -1,6 +1,10 @@
 #include "agent/observer.hpp"
 
+#include <unistd.h>
+
 #include <cstdio>
+#include <iostream>
+#include <string>
 
 #include "util/log.hpp"
 
@@ -51,6 +55,25 @@ void StderrObserver::on_error(std::string_view message) {
 
 void StderrObserver::on_turn_end() {
     end_line();
+}
+
+bool StderrObserver::on_retry_exhausted(std::string_view reason, int attempts) {
+    end_line();
+
+    // Nobody to ask in a pipe or a CI job. Stay quiet and decline: the caller
+    // reports the failure, and saying it here too just prints it twice.
+    if (isatty(STDIN_FILENO) == 0) return false;
+
+    log::warn("{} consecutive failures: {}", attempts, reason);
+    std::fputs("[ask] keep retrying? the turn resumes where it left off [Y/n] ", stderr);
+    std::fflush(stderr);
+
+    std::string answer;
+    if (!std::getline(std::cin, answer)) {  // stdin closed
+        std::fputc('\n', stderr);
+        return false;
+    }
+    return answer.empty() || answer[0] == 'y' || answer[0] == 'Y';
 }
 
 }  // namespace slop

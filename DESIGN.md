@@ -186,10 +186,18 @@ phase-3 overlay does not require a rewrite.
 Robustness, deliberately minimal for now:
 
 - 10 s no-data timeout (curl low-speed limit), then treat as failure.
-- Retry with a 5 s fixed delay, without limit, on transport failures, 408, 429 and 5xx.
-  **Deviation from "retry forever on any error":** other 4xx fail immediately. Retrying a
-  bad API key or a malformed request can never succeed, and doing it forever would hang
-  `headslop` in CI producing no output at all.
+- Retry with a 5 s fixed delay on transport failures, 408, 429 and 5xx. **Deviation from
+  "retry forever on any error":** other 4xx fail immediately. Retrying a bad API key or a
+  malformed request can never succeed, and doing it forever would hang `headslop` in CI
+  producing no output at all.
+- The retry budget is `--retries N` (default 5) **consecutive** failures **per request**,
+  reset on every success, so a long turn survives repeated isolated hiccups.
+- When the budget runs out the user is asked whether to keep going, through
+  `AgentObserver::on_retry_exhausted`. This is a real resume, not a restart: a failed
+  request leaves the history untouched, so answering yes re-issues that same request with
+  the turn's tool calls and results still in place. `StderrObserver` asks on the terminal
+  and, when stdin is not a tty (a pipe, a CI job), declines silently so the run fails
+  instead of hanging on a question nobody can see. Phase 3 answers it with a dialog.
 - A `max_iterations` stop (32) on the tool-call loop, for the same reason: a model that
   loops on tool calls must not spin forever in a batch run. Not a designed policy — raise
   or remove it when the loop grows real controls.

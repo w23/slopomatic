@@ -25,6 +25,11 @@ struct Config {
     std::optional<std::string> prompt;
     bool vision = true;
     bool verbose = false;
+
+    // Consecutive failures tolerated per API request before asking whether to
+    // keep going. Resets on every success. 0 fails on the first error.
+    int retries = 5;
+
     ApiConfig api;
 
     // shader path with the extension replaced by .png

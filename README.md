@@ -37,6 +37,19 @@ file only after a compile succeeds; a failed compile leaves the running shader a
 Screenshots are sent as downscaled PNGs and assume the model has vision. Pass
 `--no-vision` to withhold the tool entirely.
 
+### When the endpoint misbehaves
+
+Transport failures, 408, 429 and 5xx are retried every 5 s; other 4xx (a bad key, a
+malformed request) fail immediately, because no amount of retrying fixes them.
+
+`--retries N` (default 5) is the number of consecutive failures tolerated *per request*,
+and it resets after every success, so a long turn survives isolated hiccups. When the
+budget runs out you are asked whether to keep going. Answering yes resumes the same
+request with the turn's tool calls and results intact — nothing is redone. If stdin is not
+a terminal (a pipe, a CI job) there is nobody to ask, so the run fails instead of hanging;
+re-run the same command to start over, with the shader file holding the last version that
+compiled.
+
 ## Build dependencies (Ubuntu 24.04)
 
 `headslop` — this is all you need to build and run the headless binary:

@@ -22,6 +22,12 @@ struct AgentOptions {
     // calls cannot spin forever in a batch run. Raise or remove when the loop
     // grows real controls.
     int max_iterations = 32;
+
+    // Consecutive failures tolerated per request, after which the user is asked
+    // whether to keep going (AgentObserver::on_retry_exhausted). The budget is
+    // per request and resets on every success, so a long turn survives repeated
+    // isolated hiccups. 0 means fail on the first error.
+    int max_retries = 5;
     int retry_delay_seconds = 5;
 };
 
