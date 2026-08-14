@@ -1,5 +1,8 @@
 #include <cstdio>
+#include <thread>
 
+#include "agent/observer.hpp"
+#include "app/agent_runner.hpp"
 #include "app/session.hpp"
 #include "config.hpp"
 #include "platform/sdl_window.hpp"
@@ -60,7 +63,17 @@ int main(int argc, char** argv) {
                    config.shader.string());
     }
 
-    if (config.prompt) log::warn("--prompt is not wired up yet (phase two)");
+    // The agent runs alongside the render loop, which keeps animating at vsync
+    // while a turn is in flight. Phase 3 replaces this single shot with the
+    // interactive overlay.
+    StderrObserver observer;
+    std::thread agent_thread;
+    if (config.prompt) {
+        agent_thread = std::thread([&] {
+            if (auto result = run_single_prompt(config, *store, session, observer); !result)
+                log::error("{}", result.error().message);
+        });
+    }
 
     const ShaderClock clock;
     for (;;) {
@@ -77,6 +90,11 @@ int main(int argc, char** argv) {
         window.swap();
     }
 
+    // Closing the queue makes any GL work the agent is waiting on fail fast, so
+    // its turn unwinds instead of blocking here forever. There is still no way
+    // to cancel an HTTP request in flight, so quitting mid-generation waits for
+    // the response; cancellation is phase 3's problem.
     queue.shutdown();
+    if (agent_thread.joinable()) agent_thread.join();
     return 0;
 }

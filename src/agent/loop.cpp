@@ -1,0 +1,172 @@
+#include "agent/loop.hpp"
+
+#include <chrono>
+#include <thread>
+#include <utility>
+
+#include "agent/tools.hpp"
+#include "util/base64.hpp"
+#include "util/log.hpp"
+#include "util/png.hpp"
+
+namespace slop {
+namespace {
+
+constexpr const char* kSystemPrompt =
+    "You are the shader engine of slopomatic, a live shader-coding tool. You edit one GLSL "
+    "fragment shader in response to user requests, using the provided tools.\n"
+    "\n"
+    "The shader file is complete and self-contained. It must always keep its `#version 330 core` "
+    "line, the `uniform float fTime;` and `uniform vec2 v2Resolution;` declarations, and the "
+    "`layout(location = 0) out vec4 v4FragColor;` output. Never delete them. fTime is seconds "
+    "since start and wraps at about 1073 seconds; v2Resolution is the framebuffer size in pixels. "
+    "There is no vertex shader to write: a fullscreen triangle is generated for you.\n"
+    "\n"
+    "Edits do nothing until you call compile. You must finish every request by calling compile, "
+    "and if it reports errors you must fix them and compile again. After a successful compile you "
+    "are encouraged to call screenshot to check that the result matches the request.\n"
+    "\n"
+    "Do not explain at length. A sentence or two about what you changed is enough.";
+
+std::string join_endpoint(std::string base) {
+    while (!base.empty() && base.back() == '/') base.pop_back();
+    if (base.ends_with("/chat/completions")) return base;
+    return base + "/chat/completions";
+}
+
+}  // namespace
+
+Agent::Agent(AgentOptions options, ShaderStore& store, RenderControl& render,
+             AgentObserver& observer, HttpTransport& transport)
+    : options_(std::move(options)),
+      endpoint_(join_endpoint(options_.base_url)),
+      store_(store),
+      render_(render),
+      observer_(observer),
+      transport_(transport),
+      tools_(tool_specs(options_.vision)) {
+    history_.push_back(Message{Role::System, kSystemPrompt, {}, {}, {}});
+}
+
+Result<Reply> Agent::request_completion() {
+    const std::string body = build_request_json(options_.model, history_, tools_);
+
+    HttpRequest request;
+    request.url = endpoint_;
+    request.body = body;
+    request.headers.push_back("Content-Type: application/json");
+    request.headers.push_back("Accept: text/event-stream");
+    if (!options_.api_key.empty())
+        request.headers.push_back("Authorization: Bearer " + options_.api_key);
+
+    for (;;) {
+        StreamParser parser([this](std::string_view delta) { observer_.on_assistant_delta(delta); });
+        Status stream_status;
+
+        auto response = transport_.post_sse(request, [&](std::string_view payload) {
+            if (!stream_status) return;  // already failed; drain the rest quietly
+            stream_status = parser.feed(payload);
+        });
+
+        if (!response) {
+            const auto& error = response.error();
+            if (!error.retryable())
+                return fail("HTTP {}: {}", error.status, error.message);
+
+            observer_.on_error(std::format("request failed ({}), retrying in {}s: {}",
+                                           error.status == 0 ? std::string("transport")
+                                                             : std::to_string(error.status),
+                                           options_.retry_delay_seconds, error.message));
+            std::this_thread::sleep_for(std::chrono::seconds(options_.retry_delay_seconds));
+            continue;
+        }
+
+        if (!stream_status) return std::unexpected(stream_status.error());
+
+        // Some "OpenAI-like" endpoints ignore stream:true and answer with a
+        // single JSON body; fall back to parsing it whole.
+        if (response->sse_events == 0) {
+            auto reply = parse_non_streaming(response->body);
+            if (reply && !reply->text.empty()) observer_.on_assistant_delta(reply->text);
+            return reply;
+        }
+
+        return parser.take();
+    }
+}
+
+Status Agent::run_turn(std::string user_text) {
+    history_.push_back(Message{Role::User, std::move(user_text), {}, {}, {}});
+
+    bool finished = false;
+    for (int iteration = 0; iteration < options_.max_iterations; ++iteration) {
+        auto reply = request_completion();
+        if (!reply) {
+            observer_.on_turn_end();
+            return std::unexpected(reply.error());
+        }
+
+        history_.push_back(Message{Role::Assistant, reply->text, reply->tool_calls, {}, {}});
+
+        if (reply->tool_calls.empty()) {
+            // The model must not stop with edits that were never compiled. A
+            // synthetic user message, not a fabricated assistant tool_call:
+            // strict endpoints reject the latter.
+            if (store_.dirty()) {
+                history_.push_back(Message{
+                    Role::User,
+                    "You have edited the shader but not compiled it, so nothing changed on "
+                    "screen. Call compile now, and fix any errors it reports.",
+                    {},
+                    {},
+                    {}});
+                continue;
+            }
+            finished = true;
+            break;
+        }
+
+        for (const auto& call : reply->tool_calls) {
+            observer_.on_tool_call(call.name, call.arguments);
+            ToolOutcome outcome = dispatch_tool(call.name, call.arguments, store_, render_);
+            observer_.on_tool_result(call.name, outcome.ok, outcome.text);
+
+            history_.push_back(Message{Role::Tool, outcome.text, {}, call.id, {}});
+
+            if (outcome.image.empty()) continue;
+
+            // The API has nowhere to hang an image off a tool result, so it
+            // rides on a following user message.
+            auto encoded = encode_png(outcome.image);
+            if (!encoded) {
+                observer_.on_error(encoded.error().message);
+                continue;
+            }
+            history_.push_back(Message{Role::User,
+                                       "Here is the screenshot you requested.",
+                                       {},
+                                       {},
+                                       base64_encode(*encoded)});
+        }
+    }
+
+    strip_images();
+    observer_.on_turn_end();
+
+    if (!finished)
+        return fail("gave up after {} iterations without the model finishing its turn",
+                    options_.max_iterations);
+    return {};
+}
+
+void Agent::strip_images() {
+    // Screenshots are ephemeral: they are the dominant token cost and stale
+    // ones actively mislead the model on later turns.
+    for (auto& message : history_) {
+        if (message.image_png_base64.empty()) continue;
+        message.image_png_base64.clear();
+        message.text = "(a screenshot was shown here earlier)";
+    }
+}
+
+}  // namespace slop

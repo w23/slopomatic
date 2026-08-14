@@ -4,14 +4,9 @@
 #include <string_view>
 
 #include "render/gl.hpp"
+#include "util/compile_result.hpp"
 
 namespace slop {
-
-// `log` carries driver warnings even when ok is true.
-struct CompileResult {
-    bool ok = false;
-    std::string log;
-};
 
 class Program {
 public:

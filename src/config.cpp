@@ -7,9 +7,14 @@
 namespace slop {
 namespace {
 
-const char* env_or_empty(const char* name) {
-    const char* value = std::getenv(name);
-    return value ? value : "";
+// SLOPOMATIC_* wins; the OPENAI_* names are accepted because that is what most
+// tooling already exports.
+const char* env_first(std::initializer_list<const char*> names) {
+    for (const char* name : names) {
+        const char* value = std::getenv(name);
+        if (value != nullptr && *value != '\0') return value;
+    }
+    return "";
 }
 
 bool parse_int(std::string_view text, int& out) {
@@ -46,8 +51,10 @@ std::string usage(Mode mode) {
         "  -v, --verbose     debug logging\n"
         "  -h, --help        this text\n"
         "\n"
-        "environment:\n"
-        "  SLOPOMATIC_API_URL, SLOPOMATIC_API_KEY, SLOPOMATIC_MODEL\n",
+        "environment (SLOPOMATIC_* wins, OPENAI_* accepted as a fallback):\n"
+        "  SLOPOMATIC_API_URL / OPENAI_BASE_URL    base URL, /chat/completions is appended\n"
+        "  SLOPOMATIC_API_KEY / OPENAI_API_KEY     bearer token, may be empty\n"
+        "  SLOPOMATIC_MODEL   / OPENAI_MODEL       model name\n",
         headless ? "headslop" : "slopomatic",
         headless ? "render size (default 1920x1080)" : "initial window size (default 1280x720)",
         headless ? "  --time SECONDS    value of fTime for the rendered frame (default 1.0)\n" : "");
@@ -65,9 +72,9 @@ Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
         config.height = 720;
     }
 
-    config.api.url = env_or_empty("SLOPOMATIC_API_URL");
-    config.api.key = env_or_empty("SLOPOMATIC_API_KEY");
-    config.api.model = env_or_empty("SLOPOMATIC_MODEL");
+    config.api.url = env_first({"SLOPOMATIC_API_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE"});
+    config.api.key = env_first({"SLOPOMATIC_API_KEY", "OPENAI_API_KEY"});
+    config.api.model = env_first({"SLOPOMATIC_MODEL", "OPENAI_MODEL"});
 
     bool have_shader = false;
     bool no_more_options = false;

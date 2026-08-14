@@ -1,0 +1,75 @@
+#pragma once
+
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "util/error.hpp"
+
+// Wire format: the maximally compatible /chat/completions flavour with native
+// tools / tool_calls. JSON stays out of this header so that nlohmann remains a
+// private dependency of slop_agent.
+namespace slop {
+
+enum class Role { System, User, Assistant, Tool };
+
+struct ToolCall {
+    std::string id;
+    std::string name;
+    std::string arguments;  // raw JSON text, as the model emitted it
+};
+
+struct Message {
+    Role role = Role::User;
+    std::string text;
+    std::vector<ToolCall> tool_calls;  // assistant turns only
+    std::string tool_call_id;          // Role::Tool only
+
+    // Base64 PNG carried on a *user* message: the API has nowhere to put an
+    // image on a tool result. Stripped once the turn ends -- screenshots are
+    // ephemeral.
+    std::string image_png_base64;
+};
+
+struct ToolSpec {
+    std::string name;
+    std::string description;
+    std::string parameters_json;  // JSON Schema object
+};
+
+std::string build_request_json(const std::string& model, const std::vector<Message>& messages,
+                               const std::vector<ToolSpec>& tools);
+
+struct Reply {
+    std::string text;
+    std::vector<ToolCall> tool_calls;
+    std::string finish_reason;
+};
+
+// Accumulates streamed chunks. Tool calls arrive as index-keyed fragments whose
+// `arguments` are split across chunks, so they have to be stitched back together.
+class StreamParser {
+public:
+    using TextDelta = std::function<void(std::string_view)>;
+
+    explicit StreamParser(TextDelta on_text_delta);
+
+    // One SSE `data:` payload. Returns an error if the chunk carried an API
+    // error object rather than a completion.
+    Status feed(std::string_view payload);
+
+    bool done() const { return done_; }
+    Reply take();
+
+private:
+    TextDelta on_text_delta_;
+    Reply reply_;
+    std::vector<ToolCall> partial_;  // indexed by the wire's tool_call index
+    bool done_ = false;
+};
+
+// Fallback for endpoints that ignore stream:true and answer with one JSON body.
+Result<Reply> parse_non_streaming(std::string_view body);
+
+}  // namespace slop

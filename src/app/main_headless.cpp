@@ -1,14 +1,17 @@
 #include <cstdio>
+#include <thread>
 
+#include "agent/observer.hpp"
+#include "app/agent_runner.hpp"
 #include "app/session.hpp"
 #include "config.hpp"
 #include "platform/egl_headless.hpp"
 #include "render/offscreen.hpp"
-#include "render/png.hpp"
 #include "render/readback.hpp"
 #include "render/renderer.hpp"
 #include "shader/store.hpp"
 #include "util/log.hpp"
+#include "util/png.hpp"
 #include "util/task_queue.hpp"
 
 using namespace slop;
@@ -68,7 +71,25 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (config.prompt) log::warn("--prompt is not wired up yet (phase two)");
+    if (config.prompt) {
+        // Same threading model as slopomatic: the agent always runs on a
+        // worker and marshals GL work back here. There is no frame loop to
+        // drain from, so this thread blocks on the queue until the turn ends.
+        StderrObserver observer;
+        Status result;
+        std::thread worker([&] {
+            result = run_single_prompt(config, *store, session, observer);
+            queue.shutdown();
+        });
+        while (queue.wait_and_drain()) {
+        }
+        worker.join();
+
+        if (!result) {
+            log::error("{}", result.error().message);
+            return 1;
+        }
+    }
 
     renderer.draw(frame);
     const Image image = readback(config.width, config.height);

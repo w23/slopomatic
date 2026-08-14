@@ -3,6 +3,7 @@
 #include <functional>
 #include <string_view>
 
+#include "agent/render_control.hpp"
 #include "render/renderer.hpp"
 #include "shader/store.hpp"
 #include "util/image.hpp"
@@ -10,14 +11,13 @@
 
 namespace slop {
 
-// Joins the store (text), the renderer (GL) and the task queue (threading).
-// Phase 2 makes this the implementation of agent::RenderControl; the mains do
-// not change when that happens.
+// Joins the store (text), the renderer (GL) and the task queue (threading),
+// and is what the agent sees as RenderControl.
 //
 // `capture` is the one thing the two binaries cannot share: slopomatic reads
 // back the back buffer as-is, headslop has to render a frame first. It always
 // runs on the render thread.
-class Session {
+class Session : public RenderControl {
 public:
     Session(ShaderStore& store, Renderer& renderer, TaskQueue& queue,
             std::function<Image()> capture);
@@ -26,8 +26,8 @@ public:
     CompileResult compile_here(std::string_view fragment_source);
 
     // Callable from any other thread; marshals onto the render thread and waits.
-    CompileResult compile_and_swap(std::string_view fragment_source);
-    Image capture();
+    CompileResult compile_and_swap(std::string_view fragment_source) override;
+    Image capture() override;
 
     ShaderStore& store() { return store_; }
 

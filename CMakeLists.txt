@@ -45,9 +45,11 @@ target_include_directories(stb SYSTEM INTERFACE third_party/stb)
 add_library(slop_util STATIC
   src/util/log.cpp
   src/util/task_queue.cpp
-  src/util/image.cpp)
+  src/util/image.cpp
+  src/util/png.cpp
+  src/util/base64.cpp)
 target_include_directories(slop_util PUBLIC src)
-target_link_libraries(slop_util PUBLIC slop_flags)
+target_link_libraries(slop_util PUBLIC slop_flags PRIVATE stb)
 find_package(Threads REQUIRED)
 target_link_libraries(slop_util PUBLIC Threads::Threads)
 
@@ -63,16 +65,41 @@ add_library(slop_render STATIC
   src/render/program.cpp
   src/render/renderer.cpp
   src/render/offscreen.cpp
-  src/render/readback.cpp
-  src/render/png.cpp)
-target_link_libraries(slop_render PUBLIC slop_util glad PRIVATE stb)
+  src/render/readback.cpp)
+target_link_libraries(slop_render PUBLIC slop_util glad)
+
+# -------------------------------------------------------------------- agent
+
+# Links neither GL nor SDL nor EGL: the agent only ever sees RenderControl.
+include(FetchContent)
+find_package(nlohmann_json 3.11 QUIET)
+if(NOT nlohmann_json_FOUND)
+  message(STATUS "nlohmann_json not found on the system; fetching v3.11.3")
+  FetchContent_Declare(nlohmann_json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG v3.11.3
+    GIT_SHALLOW TRUE
+    EXCLUDE_FROM_ALL)
+  FetchContent_MakeAvailable(nlohmann_json)
+endif()
+
+find_package(CURL REQUIRED)
+
+add_library(slop_agent STATIC
+  src/agent/http.cpp
+  src/agent/chat.cpp
+  src/agent/tools.cpp
+  src/agent/loop.cpp
+  src/agent/observer.cpp)
+target_link_libraries(slop_agent PUBLIC slop_util slop_shader PRIVATE CURL::libcurl nlohmann_json::nlohmann_json)
 
 # ---------------------------------------------------------------------- app
 
 add_library(slop_app STATIC
   src/app/session.cpp
+  src/app/agent_runner.cpp
   src/config.cpp)
-target_link_libraries(slop_app PUBLIC slop_render slop_shader)
+target_link_libraries(slop_app PUBLIC slop_render slop_shader slop_agent)
 
 # ------------------------------------------------------------------ headslop
 

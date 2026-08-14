@@ -13,16 +13,40 @@ See `AGENTS.md` for the roadmap and `DESIGN.md` for the resolved architecture.
 
 ## Status
 
-Phase one is done: rendering, both context backends, the shader store, config, and the
-Session join point. The `--prompt` flag parses but is not wired up yet (phase two).
+Phases one and two are done: rendering, both context backends, the shader store, and the
+agent — a single `--prompt` edits the shader through the model and puts it on screen.
+Phase three (the interactive chat overlay) is not started, so for now every run is one
+prompt, one turn.
+
+## Using the agent
+
+```sh
+export SLOPOMATIC_API_URL=https://api.example.com/v1   # or OPENAI_BASE_URL
+export SLOPOMATIC_API_KEY=sk-...                       # or OPENAI_API_KEY; may be empty
+export SLOPOMATIC_MODEL=some-model                     # or OPENAI_MODEL
+
+./build/headslop --prompt "make the tunnel red and slower" shader.glsl
+./build/slopomatic --prompt "add a pulsing glow" shader.glsl
+```
+
+`/chat/completions` is appended to the base URL. The model must support tool calling;
+there is no text-protocol fallback. It gets five tools — `read`, `edit`, `write`,
+`compile`, `screenshot` — and must finish by compiling. Edits reach the screen and the
+file only after a compile succeeds; a failed compile leaves the running shader alone.
+
+Screenshots are sent as downscaled PNGs and assume the model has vision. Pass
+`--no-vision` to withhold the tool entirely.
 
 ## Build dependencies (Ubuntu 24.04)
 
 `headslop` — this is all you need to build and run the headless binary:
 
 ```sh
-sudo apt install -y libegl1-mesa-dev mesa-common-dev libegl-mesa0 libgl1-mesa-dri
+sudo apt install -y libegl1-mesa-dev mesa-common-dev libegl-mesa0 libgl1-mesa-dri \
+  libcurl4-openssl-dev
 ```
+
+nlohmann/json is fetched by CMake if it is not installed.
 
 `slopomatic` — SDL3 is not packaged in 24.04, so it is built from source via
 `FetchContent` and needs its own dev dependencies:

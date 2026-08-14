@@ -154,11 +154,13 @@ prompt; bool vision; ivec2 size; }` plus a `time` field that only `headslop` dec
 
 API configuration comes from the environment only. No config file.
 
-| Variable | Meaning |
-| --- | --- |
-| `SLOPOMATIC_API_URL` | OpenAI-compatible base URL |
-| `SLOPOMATIC_API_KEY` | Bearer token; **may be empty** (local endpoints) |
-| `SLOPOMATIC_MODEL` | Model name |
+| Variable | Fallback | Meaning |
+| --- | --- | --- |
+| `SLOPOMATIC_API_URL` | `OPENAI_BASE_URL`, `OPENAI_API_BASE` | base URL; `/chat/completions` is appended unless already present |
+| `SLOPOMATIC_API_KEY` | `OPENAI_API_KEY` | bearer token; **may be empty** (local endpoints) |
+| `SLOPOMATIC_MODEL` | `OPENAI_MODEL` | model name |
+
+The `OPENAI_*` fallbacks exist because that is what most tooling already exports.
 
 No temperature/seed/max-tokens knobs yet.
 
@@ -180,8 +182,16 @@ phase-3 overlay does not require a rewrite.
 Robustness, deliberately minimal for now:
 
 - 10 s no-data timeout (curl low-speed limit), then treat as failure.
-- Retry forever on any error, 5 s fixed delay.
+- Retry with a 5 s fixed delay, without limit, on transport failures, 408, 429 and 5xx.
+  **Deviation from "retry forever on any error":** other 4xx fail immediately. Retrying a
+  bad API key or a malformed request can never succeed, and doing it forever would hang
+  `headslop` in CI producing no output at all.
+- A `max_iterations` stop (32) on the tool-call loop, for the same reason: a model that
+  loops on tool calls must not spin forever in a batch run. Not a designed policy — raise
+  or remove it when the loop grows real controls.
 - No rate-limit handling, no context-length management, no cancellation. Revisit later.
+- If a server ignores `stream: true` and returns one whole JSON body, the reply is parsed
+  from that instead. Cheap insurance for the "OpenAI-like" long tail.
 
 Vision is assumed **on** unless `--no-vision` is passed. (There is no portable way to
 detect it: OpenAI's `/v1/models` returns only id/created/owned_by; only OpenRouter and
@@ -218,6 +228,10 @@ until `compile` succeeds. A failed compile leaves the previously running program
 `screenshot` deliberately takes **no** time argument. Deterministic capture is already
 provided by `headslop --time`, and in the windowed binary a model-chosen `t` would show
 the model a frame the user is not looking at.
+
+The chat API has nowhere to hang an image off a tool result, so a screenshot's tool result
+is text and the image rides on a **following user message**. That message is what
+`strip_images` clears at the end of the turn.
 
 ### Turn loop
 
@@ -356,17 +370,19 @@ DRY has a failure mode where you build an interface for two things that merely l
 ```
 src/
   config.hpp/.cpp           — Config, CLI + env; the one place SLOPOMATIC_* is known
-  util/    error.hpp  log.*  task_queue.*  image.*      (Image struct + downscale)
-  render/  gl.hpp  program.*  renderer.*  readback.*  png.*   (stb encode/write)
+  util/    error.hpp  log.*  task_queue.*  image.*  png.*  base64.*  clock.hpp
+           compile_result.hpp
+  render/  gl.hpp  program.*  renderer.*  offscreen.*  readback.*
   shader/  store.*
   platform/ sdl_window.*     egl_headless.*
-  agent/   render_control.hpp  observer.hpp  tools.*  http.*  chat.*  loop.*
-  app/     session.*  main_windowed.cpp  main_headless.cpp
+  agent/   render_control.hpp  observer.*  tools.*  http.*  chat.*  loop.*
+  app/     session.*  agent_runner.*  main_windowed.cpp  main_headless.cpp
 ```
 
-Namespace `slop::`, mirroring the directories. The `Image` struct lives in `util` (not
-`render`) because `agent` consumes it for base64 encoding; PNG encoding stays in `render`.
-Phase 1 needs only `util`, `render`, `shader`, `platform`, `app`.
+Namespace `slop::`, mirroring the directories. Two types sit in `util` purely so that both
+`render` (which produces them) and `agent` (which reports them) can see them without
+`agent` ever linking the GL loader: `Image`/`png` (encoding is pure bytes, no GL) and
+`CompileResult`. Phase 1 needs only `util`, `render`, `shader`, `platform`, `app`.
 
 ## 7. Known hazards
 
