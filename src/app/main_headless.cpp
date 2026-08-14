@@ -67,8 +67,14 @@ int main(int argc, char** argv) {
     const CompileResult compiled = session.compile_here(store->source());
     if (!compiled.log.empty()) log::info("shader compiler said:\n{}", compiled.log);
     if (!compiled.ok) {
-        log::error("{} failed to compile; writing no image", config.shader.string());
-        return 1;
+        // With a prompt this is not fatal: "my shader is broken, fix it" is
+        // precisely when the agent is most useful, so let it run and judge the
+        // result by what compiles at the end instead.
+        if (!config.prompt) {
+            log::error("{} failed to compile; writing no image", config.shader.string());
+            return 1;
+        }
+        log::warn("{} does not compile; asking the model to fix it", config.shader.string());
     }
 
     if (config.prompt) {
@@ -89,6 +95,13 @@ int main(int argc, char** argv) {
             log::error("{}", result.error().message);
             return 1;
         }
+    }
+
+    // Only a successfully compiled shader has ever gone live, so this is the
+    // final word on whether there is anything worth writing.
+    if (!renderer.has_live()) {
+        log::error("{} still does not compile; writing no image", config.shader.string());
+        return 1;
     }
 
     renderer.draw(frame);

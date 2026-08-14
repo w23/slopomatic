@@ -169,6 +169,10 @@ run one prompt to completion, then write `shader.glsl` and `shader.png`. If the 
 final compile fails, write neither and exit non-zero. `headslop` without `--prompt` just
 renders one frame of the existing shader (the phase-1 deliverable).
 
+A shader that does not compile **at startup** is fatal only without `--prompt`. With one,
+"my shader is broken, fix it" is exactly when the agent is most useful, so the run
+continues and is judged by whether anything compiled by the end.
+
 ## 5. Agent (phase 2)
 
 ### Transport
