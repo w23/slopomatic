@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,6 +52,11 @@ public:
     // drained: for headslop, `while (session.pump_blocking(sink)) {}`.
     bool pump_blocking(AgentEventSink& sink);
 
+    // Hands the agent its next turn. Refused while one is already running --
+    // one turn at a time, no queue. Returns false if busy or stopped.
+    bool submit_prompt(std::string text);
+    bool turn_in_flight() const;
+
     // Cancels the agent (including any HTTP request in flight) and releases
     // anyone waiting on a reply. Safe to call more than once.
     void stop();
@@ -63,6 +69,11 @@ public:
     Image capture() override;
     void post(AgentEvent event) override;
     bool ask_retry(std::string_view reason, int attempts) override;
+
+    // Blocks until the user sends something, or until stop(). nullopt ends the
+    // agent's session. This is the mirror of the request slot, in the other
+    // direction, and it is what makes one chat history span the process.
+    std::optional<std::string> next_prompt();
 
 private:
     struct Request {
@@ -88,11 +99,14 @@ private:
     std::function<bool(std::string_view, int)> ask_retry_;
 
     mutable std::mutex mutex_;
-    std::condition_variable work_cv_;   // render thread waits for work
-    std::condition_variable reply_cv_;  // agent thread waits for its reply
+    std::condition_variable work_cv_;    // render thread waits for work
+    std::condition_variable reply_cv_;   // agent thread waits for its reply
+    std::condition_variable prompt_cv_;  // agent thread waits for a prompt
     std::vector<AgentEvent> events_;
     Request pending_;
     Reply reply_;
+    std::optional<std::string> prompt_;
+    bool turn_in_flight_ = false;
     bool reply_ready_ = false;
     bool stopped_ = false;
 };

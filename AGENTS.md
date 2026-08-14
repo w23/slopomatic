@@ -32,9 +32,14 @@ Internal operation is like this:
         - Vision cannot be detected portably; assumed on, disabled with `--no-vision`. See `DESIGN.md`.
 - AI *must* finish all editing sessions by compiling the shader, and iterate on fixing compilation errors, if any. Implicit `compile` tool call with its output fed back to the API can be added if the API returned that model has completed serving the request and waits for more.
 
-### Phase three: text display and interactive loop
+### Phase three: text display and interactive loop  (done)
 Use togglable half-transparent text editor overlay on top of the rendered shader to provide chat interface: display AI output, and provide chat input interface.
-- Q: Which text input solution to use? Write a custom one? The quickest and easiest one to use would be ImGui? Any other well known and well used libraries? — undecided, see `DESIGN.md` "Deferred".
+- Dear ImGui, with the SDL3 and OpenGL3 backends. See `DESIGN.md` for the keys and the turn model.
+
+### Phase four: cancellation
+Stop a turn that is already running (`Esc`), without quitting. Reopens the threading
+model: either a message-queue interface between the render and agent threads, or
+collapsing to a single thread that polls curl.
 
 ### Future features to keep in mind
 - Highlighed GLSL sources output with live focusing on what model is reading/editing now.

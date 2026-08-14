@@ -1,0 +1,45 @@
+#pragma once
+
+#include <string>
+
+#include "app/transcript.hpp"
+#include "platform/sdl_window.hpp"
+#include "util/error.hpp"
+
+namespace slop {
+
+// The chat overlay: a half-transparent panel drawn on top of the running
+// shader. Everything here is render-thread only, which is exactly why the agent
+// publishes events instead of calling in.
+//
+// ImGui stays behind this header; nothing above it includes an ImGui header.
+class Overlay : public SdlEventHook {
+public:
+    Overlay() = default;
+    ~Overlay();
+    Overlay(const Overlay&) = delete;
+    Overlay& operator=(const Overlay&) = delete;
+
+    Status init(void* sdl_window, void* gl_context);
+
+    void on_event(const void* sdl_event) override;
+
+    // True when ImGui is consuming typing, so shortcuts should stand aside.
+    bool wants_keyboard() const;
+
+    void toggle() { visible_ = !visible_; }
+    bool visible() const { return visible_; }
+
+    // Draws one frame. Returns a prompt when the user has sent one.
+    // `busy` disables sending: one turn at a time.
+    std::string draw(const Transcript& transcript, bool busy, int width, int height);
+
+private:
+    bool ready_ = false;
+    bool visible_ = true;
+    bool focus_input_ = true;
+    uint64_t last_revision_ = 0;
+    std::string input_;
+};
+
+}  // namespace slop

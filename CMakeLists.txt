@@ -16,6 +16,7 @@ option(SLOP_BUILD_HEADLESS "Build the headless headslop binary" ON)
 option(SLOP_BUILD_TESTS    "Build the test suite" ON)
 option(SLOP_WERROR         "Treat warnings as errors" ON)
 set(SLOP_SDL3_TAG "release-3.4.14" CACHE STRING "SDL3 git tag to fetch")
+set(SLOP_IMGUI_TAG "v1.92.9b" CACHE STRING "Dear ImGui git tag to fetch")
 
 # address (+UB) and thread cannot coexist in one binary, so this is a choice.
 set(SLOP_SANITIZER "address" CACHE STRING "Sanitizer for Debug builds: address, thread, none")
@@ -113,6 +114,7 @@ add_library(slop_app STATIC
   src/app/session.cpp
   src/app/agent_runner.cpp
   src/app/stderr_sink.cpp
+  src/app/transcript.cpp
   src/config.cpp)
 target_link_libraries(slop_app PUBLIC slop_render slop_shader slop_agent)
 
@@ -154,8 +156,44 @@ if(SLOP_BUILD_WINDOWED)
   add_library(slop_platform_sdl STATIC src/platform/sdl_window.cpp)
   target_link_libraries(slop_platform_sdl PUBLIC slop_render PRIVATE SDL3::SDL3)
 
+  # ---- Dear ImGui: only slopomatic ever sees it, never headslop ----
+  find_package(imgui QUIET)
+  if(NOT imgui_FOUND)
+    message(STATUS "Dear ImGui not found on the system; fetching ${SLOP_IMGUI_TAG}")
+    FetchContent_Declare(imgui
+      GIT_REPOSITORY https://github.com/ocornut/imgui.git
+      GIT_TAG ${SLOP_IMGUI_TAG}
+      GIT_SHALLOW TRUE
+      EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(imgui)
+  endif()
+
+  add_library(imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
+  # SYSTEM: vendored headers are not ours to keep warning-clean.
+  target_include_directories(imgui SYSTEM PUBLIC
+    ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+  # Point ImGui at our glad rather than letting it load GL a second time. The
+  # define only suppresses ImGui's built-in loader; it does not pull anything
+  # in, so glad has to be force-included ahead of every ImGui translation unit.
+  # (-include is gcc/clang; MSVC would want /FI when Windows comes around.)
+  target_compile_definitions(imgui PUBLIC
+    IMGUI_IMPL_OPENGL_LOADER_CUSTOM
+    IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+  target_compile_options(imgui PRIVATE -include glad/gl.h)
+  target_link_libraries(imgui PUBLIC glad PRIVATE SDL3::SDL3)
+
+  add_library(slop_ui STATIC src/ui/overlay.cpp)
+  target_link_libraries(slop_ui PUBLIC slop_app slop_platform_sdl PRIVATE imgui SDL3::SDL3)
+
   add_executable(slopomatic src/app/main_windowed.cpp)
-  target_link_libraries(slopomatic PRIVATE slop_app slop_platform_sdl)
+  target_link_libraries(slopomatic PRIVATE slop_app slop_platform_sdl slop_ui)
 endif()
 
 # --------------------------------------------------------------------- tests

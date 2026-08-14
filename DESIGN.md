@@ -424,14 +424,65 @@ post a quit event, but only when the signal is not already ignored — and a she
 background jobs an inherited `SIG_IGN` for `SIGINT`. Owning the handler makes Ctrl-C
 behave identically everywhere and lets it abort an in-flight request immediately.
 
-## 7. Known hazards
+## 7. Overlay (phase 3)
+
+A togglable half-transparent chat overlay drawn on top of the running shader. The shader
+keeps animating behind it at vsync.
+
+- **Dear ImGui** with the SDL3 and OpenGL3 backends, pointed at our glad loader
+  (`IMGUI_IMPL_OPENGL_LOADER_CUSTOM`) so there is still exactly one GL loader. It lives in
+  `slop_ui`, which only `slopomatic` links — `headslop` never sees ImGui or SDL.
+- Frame order is **shader → `session.pump()` → ImGui → swap**. The pump stays before ImGui
+  so a screenshot still captures the shader alone, not the chat on top of it.
+- Layout: one full-window transparent panel, transcript above, input pinned at the bottom.
+  ImGui's built-in font scaled by the display scale; no embedded TTF.
+
+### Keys
+
+| Key | Meaning |
+| --- | --- |
+| `` ` `` / `~` | toggle the overlay |
+| `Esc` | quit (eventually: cancel the running turn first — see below) |
+| `Ctrl-Q` | quit, always |
+| `F11` | borderless fullscreen |
+
+ImGui sees `Esc` first, so it deactivates an active text field and only a second press
+quits. That falls out of ImGui's own behaviour rather than being invented, and it stops a
+stray keypress killing the app mid-sentence.
+
+### Turn model
+
+The agent thread becomes long-lived: it blocks waiting for prompts instead of being
+spawned per turn, so **one chat history really does span the process**. That needs a
+main → agent channel, which is the mirror of the existing request slot and lives in
+`Session` beside it.
+
+- Typing during a turn is allowed; sending is not. One turn at a time, no queue.
+- Retry exhaustion is reported as an error line in the transcript. There is no in-UI retry
+  prompt: the next prompt starts a fresh connection anyway, which is the same recovery
+  with none of the machinery. The terminal question stays, but is now headless-only.
+- `--prompt` still works, as an opening message run at startup.
+
+### Deliberately not in this phase
+
+Per-turn cancellation (`Esc` stopping a generation) is **its own phase**, because doing it
+properly reopens the threading model: either a message-queue interface between the two
+threads, or collapsing to a single thread that polls curl. Quitting mid-turn already works
+through the latching `CancelToken`, so nothing regresses meanwhile.
+
+Also out: context-window guards (the assumption is that a modern context dwarfs this
+tool's use), session persistence (wanted eventually, as a `session.json` next to the
+shader), undo (the premise is that the model itself should revert when asked), and the
+read-only source view.
+
+## 8. Known hazards
 
 - **GPU hang.** An AI-authored `for(;;)` or a pathologically heavy loop will hang the GPU
   — TDR on Windows, a wedged compositor on Linux. Accepted risk for now. When it becomes
   a problem, the first move is a `GL_KHR_robustness` context plus reset detection so the
   app can recover instead of rendering garbage forever.
 
-## 8. Testing
+## 9. Testing
 
 `scripts/test.sh` (see `README.md`). Two layers, deliberately:
 
@@ -456,7 +507,7 @@ The suite was mutation-checked when written: breaking the screenshot downscale, 
 `strip_images()`, and removing the ambiguous-edit guard each failed exactly the tests that
 name that behaviour, and nothing else.
 
-## 9. Deferred — do not decide unilaterally
+## 10. Deferred — do not decide unilaterally
 
 - Phase 3 (overlay/chat UI): toolkit choice, toggle key, input capture, whether the
   source is shown read-only, queuing input while the agent works. All open. Note that

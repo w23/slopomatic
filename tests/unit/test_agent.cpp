@@ -5,6 +5,7 @@
 #include <string>
 
 #include "agent/loop.hpp"
+#include "app/agent_runner.hpp"
 #include "fakes.hpp"
 #include "support.hpp"
 
@@ -361,4 +362,32 @@ TEST_CASE("the endpoint URL is built without doubling the path") {
     CHECK(endpoint_for("http://h/v1/") == "http://h/v1/chat/completions");
     CHECK(endpoint_for("http://h/v1///") == "http://h/v1/chat/completions");
     CHECK(endpoint_for("http://h/v1/chat/completions") == "http://h/v1/chat/completions");
+}
+
+TEST_CASE("a misconfigured endpoint answers every prompt instead of hanging") {
+    // Regression: the interactive UI waits for a TurnEnd per prompt, so a
+    // session that gives up immediately would leave it showing "working"
+    // forever on a machine with no SLOPOMATIC_API_URL set.
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    CancelToken cancel;
+
+    Config config;  // no api.url, no api.model
+    CHECK_FALSE(check_api_config(config).has_value());
+
+    int remaining = 2;
+    const auto status = run_agent_session(
+        config, *store, render, observer, cancel, [&]() -> std::optional<std::string> {
+            if (remaining-- <= 0) return std::nullopt;
+            return std::string("do something");
+        });
+
+    REQUIRE_FALSE(status.has_value());
+    CHECK(status.error().message.find("SLOPOMATIC_API_URL") != std::string::npos);
+    // One complaint and one release per prompt, so the UI never stays busy.
+    CHECK(observer.count(AgentEvent::Kind::Error) == 2);
+    CHECK(observer.count(AgentEvent::Kind::TurnEnd) == 2);
 }

@@ -20,7 +20,8 @@ add_executable(slop_tests
   unit/test_util.cpp
   unit/test_chat.cpp
   unit/test_tools.cpp
-  unit/test_agent.cpp)
+  unit/test_agent.cpp
+  unit/test_transcript.cpp)
 target_link_libraries(slop_tests PRIVATE
   slop_app slop_agent doctest::doctest nlohmann_json::nlohmann_json)
 
@@ -93,8 +94,12 @@ endforeach()
 
 # slopomatic needs SDL's offscreen driver; the test skips itself if unavailable.
 if(TARGET slopomatic)
-  add_test(NAME it.cancel_windowed
-           COMMAND ${Python3_EXECUTABLE} ${SLOP_IT} cancel_windowed $<TARGET_FILE:slopomatic>)
-  set_tests_properties(it.cancel_windowed PROPERTIES
-    TIMEOUT 120 LABELS integration SKIP_RETURN_CODE 77 ENVIRONMENT "${SLOP_IT_ENV}")
+  # The overlay build: a full turn driven through the windowed binary.
+  foreach(case windowed_turn cancel_windowed)
+    add_test(NAME it.${case}
+             COMMAND ${Python3_EXECUTABLE} ${SLOP_IT} ${case} $<TARGET_FILE:slopomatic>)
+    set_tests_properties(it.${case} PROPERTIES
+      TIMEOUT 120 LABELS integration SKIP_RETURN_CODE 77 ENVIRONMENT "${SLOP_IT_ENV}")
+  endforeach()
 endif()
+

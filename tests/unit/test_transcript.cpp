@@ -1,0 +1,147 @@
+#include <doctest/doctest.h>
+
+#include "app/transcript.hpp"
+
+using namespace slop;
+
+namespace {
+
+AgentEvent delta(std::string text) {
+    return AgentEvent{AgentEvent::Kind::AssistantDelta, {}, std::move(text), true};
+}
+AgentEvent tool_call(std::string name) {
+    return AgentEvent{AgentEvent::Kind::ToolCall, std::move(name), "{}", true};
+}
+AgentEvent tool_result(std::string name, bool ok) {
+    return AgentEvent{AgentEvent::Kind::ToolResult, std::move(name), "summary", ok};
+}
+AgentEvent turn_end() {
+    return AgentEvent{AgentEvent::Kind::TurnEnd, {}, {}, true};
+}
+
+}  // namespace
+
+TEST_CASE("streamed deltas coalesce into one assistant line") {
+    Transcript transcript;
+    transcript.render(delta("Hel"));
+    transcript.render(delta("lo "));
+    transcript.render(delta("there"));
+
+    REQUIRE(transcript.entries().size() == 1);
+    CHECK(transcript.entries()[0].kind == TranscriptEntry::Kind::Assistant);
+    CHECK(transcript.entries()[0].text == "Hello there");
+    CHECK(transcript.entries()[0].streaming);
+}
+
+TEST_CASE("empty deltas do not open a line") {
+    Transcript transcript;
+    transcript.render(delta(""));
+    CHECK(transcript.entries().empty());
+}
+
+TEST_CASE("a tool call closes the streaming line and starts a pending badge") {
+    Transcript transcript;
+    transcript.render(delta("Let me look."));
+    transcript.render(tool_call("read"));
+
+    REQUIRE(transcript.entries().size() == 2);
+    CHECK_FALSE(transcript.entries()[0].streaming);
+    CHECK(transcript.entries()[1].kind == TranscriptEntry::Kind::Tool);
+    CHECK(transcript.entries()[1].name == "read");
+    CHECK(transcript.entries()[1].text == "...");
+    CHECK(transcript.status() == "reading the shader");
+}
+
+TEST_CASE("a tool result resolves its own badge") {
+    Transcript transcript;
+    transcript.render(tool_call("compile"));
+    transcript.render(tool_result("compile", false));
+
+    REQUIRE(transcript.entries().size() == 1);
+    CHECK(transcript.entries()[0].text == "failed");
+    CHECK_FALSE(transcript.entries()[0].ok);
+    CHECK(transcript.status().empty());
+}
+
+TEST_CASE("results resolve the matching pending call, not an older finished one") {
+    Transcript transcript;
+    transcript.render(tool_call("compile"));
+    transcript.render(tool_result("compile", false));  // first attempt failed
+    transcript.render(tool_call("compile"));
+    transcript.render(tool_result("compile", true));   // second succeeded
+
+    REQUIRE(transcript.entries().size() == 2);
+    CHECK_FALSE(transcript.entries()[0].ok);  // history is not rewritten
+    CHECK(transcript.entries()[1].ok);
+}
+
+TEST_CASE("text after a tool call starts a new line rather than reopening the old one") {
+    Transcript transcript;
+    transcript.render(delta("first"));
+    transcript.render(tool_call("read"));
+    transcript.render(tool_result("read", true));
+    transcript.render(delta("second"));
+
+    REQUIRE(transcript.entries().size() == 3);
+    CHECK(transcript.entries()[0].text == "first");
+    CHECK(transcript.entries()[2].kind == TranscriptEntry::Kind::Assistant);
+    CHECK(transcript.entries()[2].text == "second");
+}
+
+TEST_CASE("busy tracks the turn, and TurnEnd releases it") {
+    Transcript transcript;
+    CHECK_FALSE(transcript.busy());
+
+    transcript.add_user("make it red");
+    transcript.mark_busy();
+    CHECK(transcript.busy());
+    CHECK(transcript.status() == "thinking");
+
+    transcript.render(delta("working on it"));
+    CHECK(transcript.busy());
+
+    transcript.render(turn_end());
+    CHECK_FALSE(transcript.busy());
+    CHECK(transcript.status().empty());
+    CHECK_FALSE(transcript.entries().back().streaming);
+}
+
+TEST_CASE("errors appear as their own line and never resolve as tools") {
+    Transcript transcript;
+    transcript.render(AgentEvent{AgentEvent::Kind::Error, {}, "endpoint exploded", false});
+
+    REQUIRE(transcript.entries().size() == 1);
+    CHECK(transcript.entries()[0].kind == TranscriptEntry::Kind::Error);
+    CHECK(transcript.entries()[0].text == "endpoint exploded");
+    CHECK_FALSE(transcript.entries()[0].ok);
+}
+
+TEST_CASE("revision advances on every change so the view knows to scroll") {
+    Transcript transcript;
+    const auto start = transcript.revision();
+    transcript.add_user("hi");
+    const auto after_user = transcript.revision();
+    CHECK(after_user != start);
+
+    transcript.render(delta("hello"));
+    CHECK(transcript.revision() != after_user);
+}
+
+TEST_CASE("status names each tool in words a user can read") {
+    Transcript transcript;
+    struct Case {
+        const char* tool;
+        const char* expected;
+    };
+    for (const Case& example : {Case{"read", "reading the shader"},
+                                Case{"edit", "editing the shader"},
+                                Case{"write", "editing the shader"},
+                                Case{"compile", "compiling"},
+                                Case{"screenshot", "looking at the result"},
+                                Case{"mystery", "mystery"}}) {
+        transcript.render(tool_call(example.tool));
+        CAPTURE(example.tool);
+        CHECK(transcript.status() == example.expected);
+        transcript.render(tool_result(example.tool, true));
+    }
+}

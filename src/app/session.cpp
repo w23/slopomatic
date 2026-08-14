@@ -95,9 +95,26 @@ bool Session::pump_blocking(AgentEventSink& sink) {
     return true;
 }
 
+bool Session::submit_prompt(std::string text) {
+    {
+        std::lock_guard lock(mutex_);
+        if (stopped_ || turn_in_flight_ || prompt_.has_value()) return false;
+        prompt_ = std::move(text);
+        turn_in_flight_ = true;
+    }
+    prompt_cv_.notify_one();
+    return true;
+}
+
+bool Session::turn_in_flight() const {
+    std::lock_guard lock(mutex_);
+    return turn_in_flight_;
+}
+
 void Session::stop() {
     // Cancel first so an HTTP request in flight is aborted rather than waited
-    // out, then release anyone parked on a reply.
+    // out, then release everyone: a reply waiter, and the agent parked waiting
+    // for its next prompt.
     cancel_.cancel();
     {
         std::lock_guard lock(mutex_);
@@ -105,6 +122,7 @@ void Session::stop() {
     }
     work_cv_.notify_all();
     reply_cv_.notify_all();
+    prompt_cv_.notify_all();
 }
 
 // --------------------------------------------------------------- agent thread
@@ -152,6 +170,19 @@ void Session::post(AgentEvent event) {
 bool Session::ask_retry(std::string_view reason, int attempts) {
     if (cancel_.cancelled() || !ask_retry_) return false;
     return ask_retry_(reason, attempts);
+}
+
+std::optional<std::string> Session::next_prompt() {
+    std::unique_lock lock(mutex_);
+
+    // A turn just ended, whether it succeeded or not.
+    turn_in_flight_ = false;
+
+    prompt_cv_.wait(lock, [this] { return stopped_ || prompt_.has_value(); });
+    if (stopped_) return std::nullopt;
+
+    turn_in_flight_ = true;
+    return std::exchange(prompt_, std::nullopt);
 }
 
 }  // namespace slop

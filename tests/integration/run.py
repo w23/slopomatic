@@ -497,6 +497,51 @@ def cancel_midstream():
 
 
 @scenario
+def windowed_turn():
+    """A full turn through the overlay build: the window has no exit of its own,
+    so it is run for a while and then asked to quit."""
+    path = shader("0.0, 0.0, 1.0", name="win.glsl")
+    good = MINIMAL % "1.0, 0.0, 1.0"
+
+    def script(n):
+        return [call("write", json.dumps({"content": good}))] if n == 0 else \
+               ([call("compile", "{}")] if n == 1 else [say("Made it magenta.")])
+
+    with MockAPI(script) as api:
+        env = dict(os.environ)
+        env.update({"SLOPOMATIC_API_URL": api.url, "SLOPOMATIC_MODEL": "m",
+                    "SDL_VIDEODRIVER": "offscreen"})
+        child = subprocess.Popen([BINARY, "--size", "320x180", "--prompt", "make it magenta",
+                                  path],
+                                 env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        # Give the turn time to finish, then ask the window to close.
+        for _ in range(60):
+            time.sleep(0.25)
+            if len(api.seen) >= 3:
+                break
+        if child.poll() is not None:
+            early = child.stderr.read() or ""
+            if "No available video device" in early:
+                print("no usable video driver here", file=sys.stderr)
+                sys.exit(SKIP)
+            raise Failure(f"exited early: {early[-300:]}")
+
+        time.sleep(1.0)
+        child.send_signal(signal.SIGTERM)
+        try:
+            _, err = child.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            raise Failure("window did not close within 15s of SIGTERM")
+
+    check(len(api.seen) >= 3, f"turn did not complete, saw {len(api.seen)} requests")
+    check("1.0, 0.0, 1.0" in open(path).read(), "the shader was never written to disk")
+    check(api.seen[0]["tools"] == ["read", "edit", "write", "compile", "screenshot"],
+          f"unexpected tools {api.seen[0]['tools']}")
+
+
+@scenario
 def cancel_windowed():
     # slopomatic never exits on its own, so availability cannot be smoke-tested
     # by running it: _cancel detects a missing video driver from an early exit.

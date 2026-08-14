@@ -13,10 +13,13 @@ See `AGENTS.md` for the roadmap and `DESIGN.md` for the resolved architecture.
 
 ## Status
 
-Phases one and two are done: rendering, both context backends, the shader store, and the
-agent — a single `--prompt` edits the shader through the model and puts it on screen.
-Phase three (the interactive chat overlay) is not started, so for now every run is one
-prompt, one turn.
+Phases one to three are done: rendering, both context backends, the shader store, the
+agent, and the interactive chat overlay. `slopomatic` is now a live tool — type at it and
+the shader changes.
+
+Not done: stopping a turn once it is running. Quitting mid-turn works, but `Esc` cannot
+yet mean "abandon this generation"; that is its own phase, because doing it properly
+reopens the threading model.
 
 ## Using the agent
 
@@ -26,7 +29,7 @@ export SLOPOMATIC_API_KEY=sk-...                       # or OPENAI_API_KEY; may 
 export SLOPOMATIC_MODEL=some-model                     # or OPENAI_MODEL
 
 ./build/headslop --prompt "make the tunnel red and slower" shader.glsl
-./build/slopomatic --prompt "add a pulsing glow" shader.glsl
+./build/slopomatic --prompt "add a pulsing glow" shader.glsl   # opening message
 ```
 
 `/chat/completions` is appended to the base URL. The model must support tool calling;
@@ -61,8 +64,8 @@ sudo apt install -y libegl1-mesa-dev mesa-common-dev libegl-mesa0 libgl1-mesa-dr
 
 nlohmann/json is fetched by CMake if it is not installed.
 
-`slopomatic` — SDL3 is not packaged in 24.04, so it is built from source via
-`FetchContent` and needs its own dev dependencies:
+`slopomatic` — SDL3 and Dear ImGui are fetched and built from source, and SDL3 needs its
+own dev dependencies:
 
 ```sh
 sudo apt install -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
@@ -116,13 +119,26 @@ Leak detection is on everywhere; the driver's own allocations are suppressed by 
 ## Run
 
 ```sh
-./build/slopomatic shader.glsl              # window; Esc, Ctrl-Q or Ctrl-C quits
+./build/slopomatic shader.glsl              # window with the chat overlay
 ./build/headslop  shader.glsl               # writes shader.png, 1920x1080 at fTime=1.0
 ./build/headslop --size 640x360 --time 3.5 shader.glsl
 ```
 
-Quitting during an agent turn aborts the request in flight rather than waiting for the
-model to finish; `headslop` exits 130 and writes no image.
+In the window, type a request and press Enter. The shader keeps animating behind the chat
+while the model works.
+
+| Key | |
+| --- | --- |
+| `Enter` | send |
+| `Ctrl+Enter` | newline |
+| `` ` `` | show/hide the overlay |
+| `F11` | fullscreen |
+| `Esc` | quit (twice if the text box has focus) |
+| `Ctrl+Q`, `Ctrl+C` | quit, always |
+
+One turn runs at a time: you can keep typing while the model works, but sending waits
+until it finishes. Quitting during a turn aborts the request in flight rather than waiting
+for the model; `headslop` exits 130 and writes no image.
 
 Mesa's software rasteriser is picked automatically when there is no GPU; force it with
 `LIBGL_ALWAYS_SOFTWARE=1`.
