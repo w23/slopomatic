@@ -1,4 +1,16 @@
-#version 330 core
+#pragma once
+
+#include <string_view>
+
+namespace slop {
+
+// The shader you get when there is no file to load: a Bonzomatic-style tunnel.
+// Built into the binary rather than shipped as a file so that slopomatic starts
+// with something on screen anywhere, and so there is only one copy of it.
+//
+// It is not written to disk until an edit has been compiled -- running the tool
+// and quitting leaves the filesystem exactly as it was found.
+inline constexpr std::string_view kDefaultShader = R"GLSL(#version 330 core
 
 uniform float fTime;        // seconds since start, wraps at ~1073.7
 uniform vec2 v2Resolution;  // framebuffer size in pixels
@@ -28,3 +40,6 @@ void main() {
 
     v4FragColor = vec4(col, 1.0);
 }
+)GLSL";
+
+}  // namespace slop

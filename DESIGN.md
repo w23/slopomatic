@@ -103,8 +103,22 @@ or speed controls.
 ### Shader ownership
 
 The file is read **once at startup**. From then on the in-memory buffer is the single
-source of truth; it is written back to disk after each *successful* compile. No file
-watching, no external-edit reconciliation, no undo history, no backups.
+source of truth. No file watching, no external-edit reconciliation, no undo history, no
+backups.
+
+A **missing file is not an error**: the buffer starts from `kDefaultShader`, the tunnel
+built into the binary, and the requested path is remembered for later. Anything else that
+goes wrong while reading — a directory, bad permissions, an I/O failure — still fails,
+because those are mistakes worth reporting rather than silently papering over.
+
+Writing happens after a successful compile **and only when the buffer is dirty**. That one
+rule gives the behaviour that matters: running the tool on a fresh directory shows the
+built-in shader and leaves the filesystem exactly as it was found; the file appears on the
+first compiled edit, at the path originally asked for. It also stops the startup compile
+from rewriting an untouched file.
+
+The default lives in `src/shader/default_shader.hpp` rather than as a shipped `.glsl`, so
+there is exactly one copy of it and nothing to drift.
 
 If the shader present at startup fails to compile, the app logs the error and renders a
 built-in fallback (flat magenta). The window always opens.

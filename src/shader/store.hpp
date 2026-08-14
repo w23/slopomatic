@@ -13,10 +13,17 @@ namespace slop {
 // coordinated by Session, since the store itself knows nothing about GL.
 class ShaderStore {
 public:
+    // A missing file is not an error: the buffer starts from the built-in
+    // default instead, and the path is remembered for the first save. Anything
+    // else that goes wrong while reading -- permissions, a directory, an I/O
+    // failure -- still fails, because those are mistakes worth reporting.
     static Result<ShaderStore> load(std::filesystem::path path);
 
     const std::string& source() const { return source_; }
     const std::filesystem::path& path() const { return path_; }
+
+    // True when there was no file and the built-in shader was used.
+    bool from_default() const { return from_default_; }
 
     // True when the buffer has edits that have not been compiled+saved yet.
     bool dirty() const { return dirty_; }
@@ -35,12 +42,13 @@ public:
     Status save() const;
 
 private:
-    ShaderStore(std::filesystem::path path, std::string source)
-        : path_(std::move(path)), source_(std::move(source)) {}
+    ShaderStore(std::filesystem::path path, std::string source, bool from_default)
+        : path_(std::move(path)), source_(std::move(source)), from_default_(from_default) {}
 
     std::filesystem::path path_;
     std::string source_;
     bool dirty_ = false;
+    bool from_default_ = false;
 };
 
 }  // namespace slop

@@ -78,6 +78,8 @@ set(SLOP_IT_CASES
   time_behaviour        # --time is deterministic and actually changes the frame
   cli_matrix            # exit codes for help, bad flags, missing files
   broken_no_prompt      # broken shader without a prompt writes nothing
+  missing_file_uses_builtin      # absent shader falls back, writes nothing
+  builtin_saved_after_first_edit # ...until an edit compiles
   agent_turn            # full scripted turn over real SSE
   agent_no_vision       # screenshot tool withheld
   agent_repairs_shader  # a shader broken at startup gets fixed

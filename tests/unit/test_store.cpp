@@ -1,17 +1,11 @@
 #include <doctest/doctest.h>
 
+#include "shader/default_shader.hpp"
 #include "shader/store.hpp"
 #include "support.hpp"
 
 using namespace slop;
 using slop::test::TempDir;
-
-TEST_CASE("ShaderStore::load reports a missing file rather than inventing one") {
-    TempDir dir;
-    auto store = ShaderStore::load(dir.path() / "nope.glsl");
-    REQUIRE_FALSE(store.has_value());
-    CHECK(store.error().message.find("cannot open") != std::string::npos);
-}
 
 TEST_CASE("ShaderStore::load keeps the file byte for byte") {
     TempDir dir;
@@ -113,4 +107,51 @@ TEST_CASE("ShaderStore edits stay in memory until save, and mark_clean clears di
 
     store->mark_clean();
     CHECK_FALSE(store->dirty());
+}
+
+TEST_CASE("a missing file starts from the built-in shader instead of failing") {
+    TempDir dir;
+    const auto path = dir.path() / "not-there.glsl";
+
+    auto store = ShaderStore::load(path);
+    REQUIRE(store.has_value());
+    CHECK(store->from_default());
+    CHECK(store->source() == kDefaultShader);
+    CHECK(store->path() == path);          // remembered for the first save
+    CHECK_FALSE(store->dirty());           // nothing to write yet
+    CHECK_FALSE(std::filesystem::exists(path));  // and nothing was written
+
+    // It only reaches disk once something asks for it.
+    store->set_source("edited\n");
+    CHECK(store->dirty());
+    REQUIRE(store->save().has_value());
+    CHECK(slop::test::read_file(path) == "edited\n");
+}
+
+TEST_CASE("the built-in shader satisfies the documented contract") {
+    // If these ever drift, every fresh start renders the fallback instead.
+    const std::string_view source = kDefaultShader;
+    CHECK(source.starts_with("#version 330 core"));
+    CHECK(source.find("uniform float fTime;") != std::string_view::npos);
+    CHECK(source.find("uniform vec2 v2Resolution;") != std::string_view::npos);
+    CHECK(source.find("layout(location = 0) out vec4 v4FragColor;") != std::string_view::npos);
+}
+
+TEST_CASE("a file that exists but cannot be read is still an error") {
+    TempDir dir;
+    // A directory exists, so the fallback must not trigger, but it cannot be
+    // read as a shader either.
+    const auto path = dir.path() / "subdir";
+    std::filesystem::create_directory(path);
+
+    auto store = ShaderStore::load(path);
+    CHECK_FALSE(store.has_value());
+}
+
+TEST_CASE("an existing file is loaded, not replaced by the default") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("real.glsl", "mine\n"));
+    REQUIRE(store.has_value());
+    CHECK_FALSE(store->from_default());
+    CHECK(store->source() == "mine\n");
 }

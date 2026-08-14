@@ -151,9 +151,16 @@ for the model; `headslop` exits 130 and writes no image.
 Mesa's software rasteriser is picked automatically when there is no GPU; force it with
 `LIBGL_ALWAYS_SOFTWARE=1`.
 
+## The shader file
+
+There is no shader shipped with the repository: the default tunnel is built into the
+binary. Run `slopomatic` anywhere and it starts from that, writing nothing — the file
+appears only once an edit has compiled, at the path you asked for. Point it at an existing
+file and that file is used instead.
+
 ## Shader contract
 
-`shader.glsl` is complete and self-contained — nothing is injected, so line numbers in
+The shader is complete and self-contained — nothing is injected, so line numbers in
 compiler errors are the real ones. Every shader needs:
 
 ```glsl

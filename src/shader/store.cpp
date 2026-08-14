@@ -2,10 +2,26 @@
 
 #include <fstream>
 #include <sstream>
+#include <system_error>
+
+#include "shader/default_shader.hpp"
 
 namespace slop {
 
 Result<ShaderStore> ShaderStore::load(std::filesystem::path path) {
+    // Absent is a legitimate starting point; anything else is a real problem.
+    std::error_code problem;
+    const auto status = std::filesystem::status(path, problem);
+
+    if (status.type() == std::filesystem::file_type::not_found)
+        return ShaderStore(std::move(path), std::string(kDefaultShader), true);
+    if (problem) return fail("cannot look at '{}': {}", path.string(), problem.message());
+
+    // Checked explicitly because opening a directory as a stream quietly
+    // succeeds and then reads nothing, which would look like an empty shader.
+    if (!std::filesystem::is_regular_file(status))
+        return fail("'{}' is not a regular file", path.string());
+
     std::ifstream file(path, std::ios::binary);
     if (!file) return fail("cannot open shader '{}'", path.string());
 
@@ -13,7 +29,7 @@ Result<ShaderStore> ShaderStore::load(std::filesystem::path path) {
     buffer << file.rdbuf();
     if (file.bad()) return fail("cannot read shader '{}'", path.string());
 
-    return ShaderStore(std::move(path), std::move(buffer).str());
+    return ShaderStore(std::move(path), std::move(buffer).str(), false);
 }
 
 void ShaderStore::set_source(std::string source) {

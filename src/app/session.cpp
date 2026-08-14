@@ -21,10 +21,18 @@ CompileResult Session::build_swap_save(std::string_view fragment_source) {
     auto built = renderer_.build(fragment_source);
     if (!built.result.ok) return built.result;  // the live program stays untouched
 
+    // Only write when there is something new to write. That keeps the startup
+    // compile from rewriting an untouched file, and it is what stops the
+    // built-in default from creating a file just by being displayed: it reaches
+    // disk on the first compiled edit, not before.
+    const bool unsaved_changes = store_.dirty();
+
     renderer_.swap_live(std::move(built.program));
     store_.mark_clean();
-    if (auto saved = store_.save(); !saved)
-        log::warn("compiled, but could not save: {}", saved.error().message);
+
+    if (unsaved_changes)
+        if (auto saved = store_.save(); !saved)
+            log::warn("compiled, but could not save: {}", saved.error().message);
 
     return built.result;
 }

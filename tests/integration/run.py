@@ -304,7 +304,6 @@ def cli_matrix():
         (["--size", "nonsense", path], 2, "bad --size"),
         (["--retries", "-3", path], 2, "bad --retries"),
         (["--size"], 2, "needs a value"),
-        ([os.path.join(WORK, "missing.glsl")], 1, "cannot open"),
         ([path, path], 2, "unexpected extra argument"),
     ]
     for args, expected, needle in cases:
@@ -313,6 +312,39 @@ def cli_matrix():
         check(done.returncode == expected,
               f"{args}: expected exit {expected}, got {done.returncode}")
         check(needle in output, f"{args}: missing {needle!r} in output")
+
+
+@scenario
+def missing_file_uses_builtin():
+    """A missing shader is a fresh start, not an error -- and nothing is written
+    to disk until an edit has compiled."""
+    path = os.path.join(WORK, "absent.glsl")
+    done = run(["--size", "64x36", path])
+    check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-300:]}")
+    check("built-in" in done.stderr, "did not say it was falling back")
+    check(not os.path.exists(path), "created the shader file without any edit")
+    width, height, rows = read_png(png_for(path))
+    check((width, height) == (64, 36), f"expected 64x36, got {width}x{height}")
+    check(any(row != rows[0] for row in rows), "the built-in shader rendered a flat image")
+
+
+@scenario
+def builtin_saved_after_first_edit():
+    """The built-in shader reaches disk on the first compiled edit, at the path
+    that was asked for."""
+    path = os.path.join(WORK, "fresh.glsl")
+    replacement = MINIMAL % "0.0, 1.0, 1.0"
+
+    def script(n):
+        return [call("write", json.dumps({"content": replacement}))] if n == 0 else \
+               ([call("compile", "{}")] if n == 1 else [say("Started you off.")])
+
+    with MockAPI(script) as api:
+        done = run(["--size", "32x32", "--prompt", "make it cyan", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
+    check(os.path.exists(path), "the edit was never written to disk")
+    check("0.0, 1.0, 1.0" in open(path).read(), "wrong contents written")
 
 
 @scenario

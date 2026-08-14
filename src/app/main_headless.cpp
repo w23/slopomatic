@@ -51,6 +51,11 @@ int main(int argc, char** argv) {
         log::error("{}", store.error().message);
         return 1;
     }
+    // Say which file is missing: a typo should not look like a fresh start.
+    if (store->from_default())
+        log::warn("no {}; starting from the built-in shader, and writing nothing until "
+                  "an edit compiles",
+                  config.shader.string());
 
     EglHeadless egl;
     if (auto status = egl.init(); !status) {
