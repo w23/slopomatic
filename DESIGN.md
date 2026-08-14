@@ -17,18 +17,23 @@ the resolved architecture (how, and why). Anything not decided here is listed un
 - Build: CMake + `FetchContent` with pinned tags; `SLOP_USE_SYSTEM_<dep>=ON` escape
   hatches. Third-party single-file deps (glad, stb) vendored under `third_party/`.
 - License: WTFPL.
-- Binary name: `slopomatic`. Window title: `slopomatic`.
+- Binaries: `slopomatic` (windowed) and `headslop` (headless, Linux-only). Window title:
+  `slopomatic`.
 - Shader path: defaults to `shader.glsl` relative to CWD; overridable as a free CLI arg.
 
 ## 1. Threading and GL ownership
 
-One thread ever touches OpenGL: the **render thread** (which is the main thread in
-windowed mode). The agent runs on a worker thread and never makes a GL call.
+One thread ever touches OpenGL: the **render thread**, which is the main thread in both
+binaries. The agent always runs on a worker thread and never makes a GL call — the same
+model in `headslop` as in `slopomatic`, so there is one agent lifecycle to reason about
+instead of two.
 
 - GL-side work requested by the agent (`compile`, `screenshot`) is pushed onto a
-  `GlTaskQueue` as a callable + `std::promise`; the render thread drains the queue once
-  per frame between the shader draw and the swap, and the agent thread blocks on the
-  future.
+  `TaskQueue` as a callable + `std::promise`; the agent thread blocks on the future.
+- `slopomatic` drains the queue once per frame, between the shader draw and the swap —
+  exactly when the back buffer holds the frame about to be shown, so a screenshot read
+  there is what the user sees.
+- `headslop` has no frame loop; it drains blocking until the agent finishes.
 - Consequence: the render loop keeps animating at vsync while an LLM turn is in flight.
 - Consequence: tasks must be short. A GLSL compile is short. Do not add anything to the
   queue that can block for seconds.
@@ -89,7 +94,9 @@ built-in fallback (flat magenta). The window always opens.
 
 ## 3. Rendering backends
 
-Two context-creation backends behind one interface; everything above them is shared.
+**Two executables**, not one binary with a mode flag — see §6. `slopomatic` links SDL3 and
+never links EGL; `headslop` links EGL and never links SDL. Everything above the context is
+shared library code.
 
 ### Windowed (`SDL3`)
 
@@ -105,16 +112,26 @@ option. Path:
 - `eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, ...)`,
   `eglBindAPI(EGL_OPENGL_API)`, GL 3.3 core context via `EGL_KHR_create_context`,
   `eglMakeCurrent` with `EGL_NO_SURFACE` for both draw and read.
-- There is no default framebuffer in surfaceless mode, so rendering into an FBO
-  (RGBA8 renderbuffer or texture) is mandatory, not an optimization. The windowed path
-  can share that FBO code for screenshots.
-- SDL video is not initialized at all in this mode.
+- There is no default framebuffer in surfaceless mode, so rendering into an FBO (RGBA8
+  renderbuffer) is mandatory, not an optimization. It is bound once at startup and never
+  rebound. The windowed binary never creates an FBO at all — it draws to FB 0.
+- EGL is linked directly (`libEGL`; this path is Linux-only regardless), with
+  `eglGetPlatformDisplayEXT` fetched through `eglGetProcAddress`. No glad-EGL loader.
 - CI uses Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`); a real GPU is used if EGL offers one.
+
+### No render target abstraction
+
+`Renderer::draw(FrameParams)` takes no target. Each binary binds its framebuffer exactly
+once at startup and never rebinds, so a `Target` type would abstract over a single
+`glBindFramebuffer` call per process. The genuinely shared piece is one function:
+`Image readback(w, h)`, which reads whatever is currently bound
+(`GL_PACK_ALIGNMENT = 1`, flipped on the way out).
 
 ### GL loading
 
-glad2, vendored generated sources, configured for GL 3.3 core **and** EGL so both
-backends use one loader.
+glad2, vendored generated sources, GL 3.3 core only. `gl::load(GLADloadfunc)` takes the
+proc-address getter as a parameter, so `render` does not depend on `platform` — each
+backend calls it with its own `SDL_GL_GetProcAddress` / `eglGetProcAddress`.
 
 ### PNG output
 
@@ -125,12 +142,16 @@ channel, no sRGB framebuffer, no gamma conversion applied). Default headless siz
 ## 4. CLI and configuration
 
 ```
-slopomatic [shader.glsl]
-           [--headless] [--size WxH] [--time SECONDS]
-           [--prompt "..."] [--no-vision]
+slopomatic [shader.glsl] [--size WxH] [--prompt "..."] [--no-vision]
+headslop   [shader.glsl] [--size WxH] [--time SECONDS] [--prompt "..."] [--no-vision]
 ```
 
-Configuration comes from the environment only. No config file.
+Hand-rolled parsing (~80 lines, no dependency) over shared helpers in `util`. `Config` is
+composed, not inherited: a common `Config { path shader; ApiConfig api; optional<string>
+prompt; bool vision; ivec2 size; }` plus a `time` field that only `headslop` declares.
+`--size` is the initial window size for `slopomatic` and the render size for `headslop`.
+
+API configuration comes from the environment only. No config file.
 
 | Variable | Meaning |
 | --- | --- |
@@ -140,9 +161,10 @@ Configuration comes from the environment only. No config file.
 
 No temperature/seed/max-tokens knobs yet.
 
-Headless with `--prompt` is the phase-2 acceptance path *and* the stand-in for a test
-harness: run one prompt to completion, then write `shader.glsl` and `shader.png`. If the
-agent's final compile fails, write neither and exit non-zero.
+`headslop --prompt` is the phase-2 acceptance path *and* the stand-in for a test harness:
+run one prompt to completion, then write `shader.glsl` and `shader.png`. If the agent's
+final compile fails, write neither and exit non-zero. `headslop` without `--prompt` just
+renders one frame of the existing shader (the phase-1 deliverable).
 
 ## 5. Agent (phase 2)
 
@@ -187,10 +209,14 @@ avoids a whole class of patch failures.
 | `edit` | `old_string`, `new_string`, `replace_all?` | Exact string replacement. Errors if `old_string` is absent or non-unique (unless `replace_all`). No line/offset addressing. |
 | `write` | `content` | Replace the whole buffer. |
 | `compile` | — | Compile+link on the render thread. On success, swap the live program and save to disk. Returns the driver log either way. |
-| `screenshot` | `t?` | Capture a frame; `t` defaults to the live time. Downscaled to max 768 px before sending, as PNG. |
+| `screenshot` | — | Exactly what is on screen now. `slopomatic`: read back the back buffer between draw and swap. `headslop`: render one frame at `--time`, then read back. Downscaled to max 768 px, sent as PNG. |
 
 `edit`/`write` touch only the in-memory buffer; nothing reaches the screen or the disk
 until `compile` succeeds. A failed compile leaves the previously running program live.
+
+`screenshot` deliberately takes **no** time argument. Deterministic capture is already
+provided by `headslop --time`, and in the windowed binary a model-chosen `t` would show
+the model a frame the user is not looking at.
 
 ### Turn loop
 
@@ -206,14 +232,149 @@ No cap on fix-up attempts yet; no automatic revert on repeated failure.
 
 Everything to stderr for now, including streamed model output in headless mode.
 
-## 6. Known hazards
+## 6. Module architecture
+
+### Layering
+
+One dependency DAG, enforced by the linker rather than by discipline. Nothing lower knows
+anything higher exists.
+
+```
+   slopomatic (main)                     headslop (main)
+        │                                      │
+   platform_sdl ──┐                  ┌── platform_egl
+                  ├──── app ─────────┤     (own FBO)
+                  │   (session,      │
+                  │    config)       │
+        ┌─────────┴──────────┬───────┴──────┐
+      render              shader          agent
+     (glad, stb)          (store)      (curl, json)
+        └────────────────────┴──────────────┘
+                          util
+                (error, log, task_queue, image)
+```
+
+Hard rules:
+
+- **`agent/` includes no GL, SDL, or EGL header.** It sees two interfaces (below). This is
+  what makes it testable without a context and makes recorded-fixture tests cheap later.
+- **`shader/store` includes no GL header.** Text, ops, dirty flag. Trivially testable.
+- **`render/` knows nothing of windows, events, or the agent.** Given frame params, draws.
+- **`platform/` knows nothing of the renderer** beyond calling `gl::load`.
+
+### CMake targets
+
+Static libs per layer, so a violation is a link error:
+
+```
+slop_util           (—)
+slop_render         (glad, stb;      → slop_util)
+slop_shader         (—;              → slop_util)
+slop_agent          (curl, nlohmann; → slop_util, slop_shader)
+slop_app            (→ slop_render, slop_shader, slop_agent)
+slop_platform_sdl   (SDL3; → slop_render)
+slop_platform_egl   (EGL;  → slop_render)
+
+slopomatic = main_windowed.cpp + slop_app + slop_platform_sdl
+headslop   = main_headless.cpp + slop_app + slop_platform_egl
+```
+
+`slop_agent` links into **both** binaries. The mains are thin wiring (~50 lines each);
+anything with substance lives in a lib, or it drifts between the two.
+
+### The two seams that matter
+
+Everything else is file organization. These two are load-bearing.
+
+**`RenderControl`** — the only thing the agent knows about the GPU. Domain-level, not a
+generic "run this lambda on the render thread", so the thread marshaling stays an
+implementation detail of `Session` and the agent is fakeable in ~20 lines:
+
+```cpp
+struct CompileResult { bool ok; std::string log; };  // log carries warnings on success too
+
+struct RenderControl {
+    virtual ~RenderControl() = default;
+    virtual CompileResult compile_and_swap(std::string_view src) = 0;
+    virtual Image         capture() = 0;
+};
+```
+
+**`AgentObserver`** — the seam phase 3 plugs into. All methods default to no-op. Phase 2
+ships `StderrObserver`; phase 3 adds `OverlayObserver` and changes nothing else. This is
+also why SSE streaming is worth having from day one — `on_assistant_delta` needs something
+to deliver.
+
+```cpp
+struct AgentObserver {
+    virtual void on_assistant_delta(std::string_view) {}
+    virtual void on_tool_call(std::string_view name, std::string_view args_json) {}
+    virtual void on_tool_result(std::string_view name, bool ok, std::string_view summary) {}
+    virtual void on_error(std::string_view) {}
+    virtual void on_turn_end() {}
+};
+```
+
+### Session
+
+`Session` owns the store, renderer, task queue, and agent, and implements `RenderControl`.
+It exists from phase 1 as a near-trivial stub so phase 2 does not rewrite both mains.
+
+`compile_and_swap` is identical in both binaries:
+
+```
+post to render thread: renderer.build_program(src)
+  ok  → renderer.swap_live(prog); store.mark_clean(); store.save_to_disk();
+  err → live program untouched
+return { ok, log }
+```
+
+Note `save_to_disk` lives here, not in `ShaderStore` — the store never learns that
+compiling exists.
+
+`capture` is the *only* thing the two binaries cannot share, so `Session` takes a
+`std::function<Image()>` from its main rather than growing a subclass. Both variants are
+posted to the queue and run on the render thread.
+
+### Deliberately not abstracted
+
+DRY has a failure mode where you build an interface for two things that merely look alike.
+
+- **No `IPlatform`/`IBackend`.** The lifecycles genuinely differ (an event loop that runs
+  forever vs. a script), and after the executable split each has exactly one call site in
+  its own main. The only shared precondition — "a context is current and glad is loaded" —
+  is established by construction.
+- **No `Target` type.** See §3.
+- **No `IRenderer`.** One implementation, forever.
+- **No tool registry or plugin system.** Five tools, a `string_view` switch in `tools.cpp`,
+  a static array of schemas.
+- **No templates on any of this.**
+
+### Layout
+
+```
+src/
+  config.hpp/.cpp           — Config, CLI + env; the one place SLOPOMATIC_* is known
+  util/    error.hpp  log.*  task_queue.*  image.*      (Image struct + downscale)
+  render/  gl.hpp  program.*  renderer.*  readback.*  png.*   (stb encode/write)
+  shader/  store.*
+  platform/ sdl_window.*     egl_headless.*
+  agent/   render_control.hpp  observer.hpp  tools.*  http.*  chat.*  loop.*
+  app/     session.*  main_windowed.cpp  main_headless.cpp
+```
+
+Namespace `slop::`, mirroring the directories. The `Image` struct lives in `util` (not
+`render`) because `agent` consumes it for base64 encoding; PNG encoding stays in `render`.
+Phase 1 needs only `util`, `render`, `shader`, `platform`, `app`.
+
+## 7. Known hazards
 
 - **GPU hang.** An AI-authored `for(;;)` or a pathologically heavy loop will hang the GPU
   — TDR on Windows, a wedged compositor on Linux. Accepted risk for now. When it becomes
   a problem, the first move is a `GL_KHR_robustness` context plus reset detection so the
   app can recover instead of rendering garbage forever.
 
-## 7. Deferred — do not decide unilaterally
+## 8. Deferred — do not decide unilaterally
 
 - Phase 3 (overlay/chat UI): toolkit choice, toggle key, input capture, whether the
   source is shown read-only, queuing input while the agent works. All open.

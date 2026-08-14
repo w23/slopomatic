@@ -14,7 +14,7 @@ Builds the basic app with rendering and test scaffolding.
     - pass `uniform float fTime;` time in seconds since program start (should be handled with at least microseconds integer precision on CPU side, wrapping around to zero at around 1024 second mark to avoid floating point imprecision at large values)
     - pass `uniform vec2 v2Resolution;` current window resolution
 - Shader is loaded from and saved to `shader.glsl` file (can be specified using free cli arg). Example starter shader.glsl draws a simple tunnel similar to Bonzomatic.
-- Additional `--headless` mode that uses no-display EGL to draw a single frame of the specified shader file and saves a single frame of it into a file with same name as shader but with .png extension
+- Additional headless build (separate `headslop` binary, see `DESIGN.md`) that uses no-display EGL to draw a single frame of the specified shader file and saves a single frame of it into a file with same name as shader but with .png extension
     - use stb_image.h to save files
 
 ### Phase two: vibe-coding proof-of-concept
