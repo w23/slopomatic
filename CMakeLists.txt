@@ -91,12 +91,20 @@ include(FetchContent)
 find_package(nlohmann_json 3.11 QUIET)
 if(NOT nlohmann_json_FOUND)
   message(STATUS "nlohmann_json not found on the system; fetching v3.11.3")
+  # Header-only, so take the headers and skip its CMake entirely: pointing
+  # SOURCE_SUBDIR at a directory with no CMakeLists.txt makes FetchContent
+  # download without configuring. That also sidesteps its
+  # cmake_minimum_required(3.1...3.14), which CMake 4 refuses outright.
   FetchContent_Declare(nlohmann_json
     GIT_REPOSITORY https://github.com/nlohmann/json.git
     GIT_TAG v3.11.3
     GIT_SHALLOW TRUE
-    EXCLUDE_FROM_ALL)
+    SOURCE_SUBDIR headers-only-do-not-configure)
   FetchContent_MakeAvailable(nlohmann_json)
+
+  add_library(slop_json INTERFACE)
+  target_include_directories(slop_json SYSTEM INTERFACE ${nlohmann_json_SOURCE_DIR}/include)
+  add_library(nlohmann_json::nlohmann_json ALIAS slop_json)
 endif()
 
 find_package(CURL REQUIRED)

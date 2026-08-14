@@ -18,6 +18,10 @@ the resolved architecture (how, and why). Anything not decided here is listed un
 - Build: CMake + `FetchContent` with pinned tags (SDL3 is fetched only when not found on
   the system). Third-party single-file deps (glad, stb) vendored under `third_party/`, so
   nothing is downloaded at build time for `headslop`. System packages: see `README.md`.
+  Header-only dependencies (nlohmann_json, doctest) are fetched with `SOURCE_SUBDIR`
+  pointed at a directory that has no `CMakeLists.txt`, so they are downloaded but never
+  configured. We only ever wanted their headers, and it keeps their ancient
+  `cmake_minimum_required` lines — which CMake 4 rejects outright — from being read at all.
 - License: WTFPL.
 - Binaries: `slopomatic` (windowed) and `headslop` (headless, Linux-only). Window title:
   `slopomatic`.

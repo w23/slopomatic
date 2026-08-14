@@ -5,12 +5,21 @@ include(FetchContent)
 find_package(doctest QUIET)
 if(NOT doctest_FOUND)
   message(STATUS "doctest not found on the system; fetching v2.4.11")
+  # Header-only, so take the header and skip its CMake entirely: pointing
+  # SOURCE_SUBDIR at a directory with no CMakeLists.txt makes FetchContent
+  # download without configuring. Its cmake_minimum_required(VERSION 3.0) is
+  # rejected outright by CMake 4, and nothing in its build is used here -- the
+  # test-discovery module below is just a file in the tree.
   FetchContent_Declare(doctest
     GIT_REPOSITORY https://github.com/doctest/doctest.git
     GIT_TAG v2.4.11
     GIT_SHALLOW TRUE
-    EXCLUDE_FROM_ALL)
+    SOURCE_SUBDIR headers-only-do-not-configure)
   FetchContent_MakeAvailable(doctest)
+
+  add_library(slop_doctest INTERFACE)
+  target_include_directories(slop_doctest SYSTEM INTERFACE ${doctest_SOURCE_DIR})
+  add_library(doctest::doctest ALIAS slop_doctest)
 endif()
 
 add_executable(slop_tests
