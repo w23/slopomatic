@@ -576,6 +576,13 @@ tool results. What varies is who shows it.
 Reasoning is display-only and never enters the chat history: `Message` has nowhere to put
 it, so it cannot be sent back to the model by accident.
 
+**Nothing in the overlay goes through a format string.** `ImGui::TextWrapped("> %s", …)`
+formats into one fixed 3 KB scratch buffer (`g.TempBuffer`) and keeps the first 3072
+characters, with no warning and no assert; a bare `"%s"` is special-cased to skip
+formatting, so which calls truncate depends on whether a prefix was prepended. Thinking
+runs past 3 KB in seconds, which is what made the overlay disagree with stderr. Prefixes
+are drawn as their own item and the text through `TextUnformatted(begin, end)`.
+
 ### Turn model
 
 The agent thread becomes long-lived: it blocks waiting for prompts instead of being

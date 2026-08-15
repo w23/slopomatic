@@ -20,11 +20,27 @@ constexpr ImVec4 kFailColour{1.00f, 0.55f, 0.45f, 1.0f};
 constexpr ImVec4 kHintColour{0.55f, 0.55f, 0.58f, 1.0f};
 constexpr ImVec4 kThinkColour{0.48f, 0.52f, 0.45f, 1.0f};
 
+// Never `ImGui::TextWrapped("prefix %s", ...)`. ImGui formats through one fixed
+// 3 KB scratch buffer (`g.TempBuffer`, imgui.cpp) for every format string
+// except a bare "%s", and silently keeps the first 3072 characters -- which is
+// a few seconds of a model thinking out loud. The prefix is therefore drawn as
+// its own item and the text goes through TextUnformatted, which takes a
+// begin/end pair and formats nothing at all.
+void draw_wrapped(const char* prefix, std::string_view text) {
+    ImGui::PushTextWrapPos(0.0f);  // wrap at the right edge, as TextWrapped does
+    if (prefix != nullptr) {
+        ImGui::TextUnformatted(prefix);
+        ImGui::SameLine(0.0f, 0.0f);
+    }
+    ImGui::TextUnformatted(text.data(), text.data() + text.size());
+    ImGui::PopTextWrapPos();
+}
+
 void draw_detail(const std::string& detail) {
     if (detail.empty()) return;
     ImGui::PushStyleColor(ImGuiCol_Text, kHintColour);
     ImGui::Indent();
-    ImGui::TextWrapped("%s", detail.c_str());
+    draw_wrapped(nullptr, detail);
     ImGui::Unindent();
     ImGui::PopStyleColor();
 }
@@ -33,37 +49,37 @@ void draw_entry(const TranscriptEntry& entry, bool verbose) {
     switch (entry.kind) {
         case TranscriptEntry::Kind::User:
             ImGui::PushStyleColor(ImGuiCol_Text, kUserColour);
-            ImGui::TextWrapped("> %s", entry.text.c_str());
+            draw_wrapped("> ", entry.text);
             ImGui::PopStyleColor();
             break;
 
         case TranscriptEntry::Kind::Assistant:
-            ImGui::TextWrapped("%s", entry.text.c_str());
+            draw_wrapped(nullptr, entry.text);
             break;
 
         case TranscriptEntry::Kind::Reasoning:
             if (!verbose) return;  // thinking is hidden unless asked for
             ImGui::PushStyleColor(ImGuiCol_Text, kThinkColour);
-            ImGui::TextWrapped("(thinking) %s", entry.text.c_str());
+            draw_wrapped("(thinking) ", entry.text);
             ImGui::PopStyleColor();
             break;
 
         case TranscriptEntry::Kind::Tool:
             ImGui::PushStyleColor(ImGuiCol_Text, entry.ok ? kToolColour : kFailColour);
-            ImGui::TextWrapped("  [%s %s]", entry.name.c_str(), entry.text.c_str());
+            draw_wrapped("  ", "[" + entry.name + " " + entry.text + "]");
             ImGui::PopStyleColor();
             if (verbose) draw_detail(entry.detail);
             break;
 
         case TranscriptEntry::Kind::Notice:
             ImGui::PushStyleColor(ImGuiCol_Text, kHintColour);
-            ImGui::TextWrapped("  - %s", entry.text.c_str());
+            draw_wrapped("  - ", entry.text);
             ImGui::PopStyleColor();
             break;
 
         case TranscriptEntry::Kind::Error:
             ImGui::PushStyleColor(ImGuiCol_Text, kFailColour);
-            ImGui::TextWrapped("  ! %s", entry.text.c_str());
+            draw_wrapped("  ! ", entry.text);
             ImGui::PopStyleColor();
             break;
     }
@@ -205,7 +221,7 @@ std::string Overlay::draw(const Transcript& transcript, bool busy, int width, in
 
                 if (!transcript.status().empty()) {
                     ImGui::PushStyleColor(ImGuiCol_Text, kHintColour);
-                    ImGui::TextWrapped("  ... %s", transcript.status().c_str());
+                    draw_wrapped("  ... ", transcript.status());
                     ImGui::PopStyleColor();
                 }
 
