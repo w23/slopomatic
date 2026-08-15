@@ -33,9 +33,14 @@ export SLOPOMATIC_MODEL=some-model                     # or OPENAI_MODEL
 ```
 
 `/chat/completions` is appended to the base URL. The model must support tool calling;
-there is no text-protocol fallback. It gets five tools — `read`, `edit`, `write`,
-`compile`, `screenshot` — and must finish by compiling. Edits reach the screen and the
-file only after a compile succeeds; a failed compile leaves the running shader alone.
+there is no text-protocol fallback. It gets four tools — `read`, `edit`, `compile`,
+`screenshot` — and must finish by compiling. Edits reach the screen and the file only
+after a compile succeeds; a failed compile leaves the running shader alone.
+
+There is a fifth tool, `write`, which replaces the whole shader in one call, and it is
+off unless you pass `--enable-write`. Given it, models use it for everything: asked to
+change two lines they re-emit the entire file, and lose or "improve" parts of it that
+were never in question. Called anyway, it answers with a refusal that points at `edit`.
 
 Screenshots are sent as downscaled PNGs and assume the model has vision. Pass
 `--no-vision` to withhold the tool entirely.
@@ -121,10 +126,10 @@ the agent tests use a fake transport in-process, and the integration tests run a
 OpenAI-compatible endpoint on an ephemeral local port. Every test carries its own timeout,
 so a hang fails the suite rather than blocking it.
 
-- **Unit** (90 cases) — shader store, config and env precedence, base64, image downscale,
+- **Unit** (92 cases) — shader store, config and env precedence, base64, image downscale,
   the font search, the chat wire format and stream parser, tool dispatch, the transcript
   model, and the whole agent turn loop against a scripted fake transport.
-- **Integration** (17 cases, plus 3 windowed) — rendering and PNG orientation, compiler
+- **Integration** (18 cases, plus 3 windowed) — rendering and PNG orientation, compiler
   line numbers, the CLI exit-code matrix, and full agent turns over real SSE, including
   repair of a broken shader, retry and cancellation behaviour, and turns driven through
   the windowed binary.

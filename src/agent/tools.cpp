@@ -85,7 +85,7 @@ ToolOutcome run_screenshot(RenderControl& render) {
 
 }  // namespace
 
-std::vector<ToolSpec> tool_specs(bool include_screenshot) {
+std::vector<ToolSpec> tool_specs(const ToolOptions& options) {
     std::vector<ToolSpec> specs;
 
     specs.push_back({"read",
@@ -102,19 +102,21 @@ std::vector<ToolSpec> tool_specs(bool include_screenshot) {
               "replace_all":{"type":"boolean","description":"replace every occurrence"}},
             "required":["old_string","new_string"]})"});
 
-    specs.push_back({"write",
-                     "Replace the whole shader source. Use this for large rewrites. "
-                     "Not visible until you call compile.",
-                     R"({"type":"object","properties":{
-                          "content":{"type":"string","description":"the complete new shader"}},
-                        "required":["content"]})"});
+    if (options.write)
+        specs.push_back({"write",
+                         "Replace the whole shader source. Only for a rewrite from scratch; "
+                         "use edit for anything you can express as a change. "
+                         "Not visible until you call compile.",
+                         R"({"type":"object","properties":{
+                              "content":{"type":"string","description":"the complete new shader"}},
+                            "required":["content"]})"});
 
     specs.push_back({"compile",
                      "Compile the shader and, if it succeeds, put it on screen and save it. "
                      "Returns compiler errors and warnings. You must call this to finish.",
                      R"({"type":"object","properties":{},"required":[]})"});
 
-    if (include_screenshot)
+    if (options.screenshot)
         specs.push_back({"screenshot",
                          "Capture what is on screen right now and look at it. "
                          "Use it after a successful compile to check your work.",
@@ -124,7 +126,8 @@ std::vector<ToolSpec> tool_specs(bool include_screenshot) {
 }
 
 ToolOutcome dispatch_tool(std::string_view name, std::string_view arguments_json,
-                          ShaderStore& store, RenderControl& render) {
+                          ShaderStore& store, RenderControl& render,
+                          const ToolOptions& options) {
     json args = json::object();
     if (!arguments_json.empty()) {
         args = json::parse(arguments_json, nullptr, false);
@@ -136,9 +139,20 @@ ToolOutcome dispatch_tool(std::string_view name, std::string_view arguments_json
 
     if (name == "read") return run_read(store);
     if (name == "edit") return run_edit(args, store);
-    if (name == "write") return run_write(args, store);
+    if (name == "write") {
+        // Called despite not being offered: say why, rather than letting a
+        // model that remembers the tool from elsewhere think it succeeded.
+        if (!options.write)
+            return failure("the write tool is not available. Use edit: change the lines "
+                           "you mean to change, and leave the rest of the shader alone.");
+        return run_write(args, store);
+    }
     if (name == "compile") return run_compile(store, render);
-    if (name == "screenshot") return run_screenshot(render);
+    if (name == "screenshot") {
+        if (!options.screenshot)
+            return failure("the screenshot tool is not available: this run has vision off.");
+        return run_screenshot(render);
+    }
 
     return failure(std::format("unknown tool '{}'", name));
 }

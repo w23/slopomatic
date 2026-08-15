@@ -24,6 +24,11 @@ struct Config {
     float time = 1.0f;  // headless only: the frame to render
     std::optional<std::string> prompt;
     bool vision = true;
+    // Offer the model the `write` tool, which replaces the whole shader in one
+    // call. Off by default because models reach for it constantly: asked to
+    // change two lines they rewrite the file, and quietly lose whatever else
+    // was in it. Editing is the normal way to change a shader.
+    bool allow_write = false;
     bool verbose = false;
 
     // Overlay font, windowed only. A value here was asked for by name (--font

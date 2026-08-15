@@ -172,6 +172,33 @@ TEST_CASE("a screenshot travels as an image on a following user message") {
     for (const auto& message : agent.history()) CHECK(message.image_png_base64.empty());
 }
 
+TEST_CASE("write is not offered unless the run asked for it") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+
+    auto names_for = [&](bool allow_write) {
+        RecordingObserver observer;
+        ScriptedTransport transport{{Step::stream({text_chunk("ok")})}};
+        auto options = fast_options();
+        options.allow_write = allow_write;
+        Agent agent(std::move(options), *store, render, observer, transport);
+        (void)agent.run_turn("hi");
+
+        // Bound to a local: iterating a subobject of the temporary that sent()
+        // returns would outlive it.
+        const auto bodies = sent(transport);
+        std::string joined;
+        for (const auto& tool : bodies[0]["tools"])
+            joined += tool["function"]["name"].get<std::string>() + " ";
+        return joined;
+    };
+
+    CHECK(names_for(false) == "read edit compile screenshot ");
+    CHECK(names_for(true) == "read edit write compile screenshot ");
+}
+
 TEST_CASE("vision off withholds the screenshot tool from the request") {
     TempDir dir;
     auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
@@ -186,7 +213,7 @@ TEST_CASE("vision off withholds the screenshot tool from the request") {
     REQUIRE(agent.run_turn("hi").has_value());
 
     const auto tools = sent(transport)[0]["tools"];
-    CHECK(tools.size() == 4);
+    CHECK(tools.size() == 3);
     for (const auto& tool : tools) CHECK(tool["function"]["name"] != "screenshot");
 }
 

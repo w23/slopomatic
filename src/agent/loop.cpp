@@ -49,7 +49,8 @@ Agent::Agent(AgentOptions options, ShaderStore& store, RenderControl& render,
       observer_(observer),
       transport_(transport),
       cancel_(cancel),
-      tools_(tool_specs(options_.vision)) {
+      tool_options_(ToolOptions{options_.vision, options_.allow_write}),
+      tools_(tool_specs(tool_options_)) {
     history_.push_back(Message{Role::System, kSystemPrompt, {}, {}, {}});
 }
 
@@ -219,7 +220,8 @@ Status Agent::run_turn(std::string user_text) {
         for (const auto& call : reply->tool_calls) {
             if (cancelled()) break;  // the render thread is going away; do no more GL work
             observer_.post({AgentEvent::Kind::ToolCall, call.name, call.arguments});
-            ToolOutcome outcome = dispatch_tool(call.name, call.arguments, store_, render_);
+            ToolOutcome outcome =
+                dispatch_tool(call.name, call.arguments, store_, render_, tool_options_);
             observer_.post({AgentEvent::Kind::ToolResult, call.name, outcome.text, outcome.ok});
 
             history_.push_back(Message{Role::Tool, outcome.text, {}, call.id, {}});

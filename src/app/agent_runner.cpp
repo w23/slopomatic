@@ -20,6 +20,7 @@ Result<AgentOptions> options_from(const Config& config) {
     options.api_key = config.api.key;
     options.model = config.api.model;
     options.vision = config.vision;
+    options.allow_write = config.allow_write;
     options.max_retries = config.retries;
     options.max_iterations = config.max_iterations;
     options.stall_timeout_seconds = config.stall_timeout_seconds;

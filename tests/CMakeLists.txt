@@ -83,6 +83,7 @@ set(SLOP_IT_CASES
   builtin_saved_after_first_edit # ...until an edit compiles
   agent_turn            # full scripted turn over real SSE
   agent_no_vision       # screenshot tool withheld
+  agent_write_refused   # write is off by default, and says so when called
   agent_repairs_shader  # a shader broken at startup gets fixed
   agent_http_400        # fails fast, writes nothing
   agent_retry_503       # retries and recovers

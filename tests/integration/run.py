@@ -341,7 +341,7 @@ def builtin_saved_after_first_edit():
                ([call("compile", "{}")] if n == 1 else [say("Started you off.")])
 
     with MockAPI(script) as api:
-        done = run(["--size", "32x32", "--prompt", "make it cyan", path],
+        done = run(["--size", "32x32", "--enable-write", "--prompt", "make it cyan", path],
                    env={"SLOPOMATIC_API_URL": api.url})
         check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
     check(os.path.exists(path), "the edit was never written to disk")
@@ -386,7 +386,7 @@ def agent_turn():
         check(first["path"].endswith("/chat/completions"), f"bad path {first['path']}")
         check(first["auth"] == "Bearer secret", "auth header not sent")
         check(first["stream"] is True, "stream flag not set")
-        check(first["tools"] == ["read", "edit", "write", "compile", "screenshot"],
+        check(first["tools"] == ["read", "edit", "compile", "screenshot"],
               f"unexpected tools {first['tools']}")
         check(any("not compiled it" in s["last"] for s in api.seen),
               "no synthetic compile nudge after the model stopped dirty")
@@ -402,13 +402,39 @@ def agent_turn():
 
 
 @scenario
+def agent_write_refused():
+    """Without --enable-write the tool is not offered, and calling it anyway is
+    answered with a refusal the model can act on rather than a silent success."""
+    path = shader("0.0, 0.0, 1.0", name="nowrite.glsl")
+    replacement = MINIMAL % "1.0, 0.0, 0.0"
+
+    def script(n):
+        return {
+            0: [call("write", json.dumps({"content": replacement}))],
+            1: [call("edit", json.dumps({"old_string": "0.0, 0.0, 1.0",
+                                         "new_string": "1.0, 0.0, 0.0"}))],
+            2: [call("compile", "{}")],
+        }.get(n, [say("Edited it instead.")])
+
+    with MockAPI(script) as api:
+        done = run(["--size", "16x16", "--prompt", "make it red", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
+        check("write" not in api.seen[0]["tools"], f"write was offered: {api.seen[0]['tools']}")
+        check(any("not available" in s["last"] for s in api.seen),
+              "the refusal never reached the model")
+
+    check("1.0, 0.0, 0.0" in open(path).read(), "the edit that followed did not land")
+
+
+@scenario
 def agent_no_vision():
     path = shader(name="nv.glsl")
     with MockAPI(lambda n: [say("ok")]) as api:
         done = run(["--size", "16x16", "--no-vision", "--prompt", "hi", path],
                    env={"SLOPOMATIC_API_URL": api.url})
         check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-300:]}")
-        check(api.seen[0]["tools"] == ["read", "edit", "write", "compile"],
+        check(api.seen[0]["tools"] == ["read", "edit", "compile"],
               f"screenshot should be withheld, got {api.seen[0]['tools']}")
 
 
@@ -424,7 +450,7 @@ def agent_repairs_shader():
                ([call("compile", "{}")] if n == 1 else [say("Fixed.")])
 
     with MockAPI(script) as api:
-        done = run(["--size", "16x16", "--prompt", "fix it", path],
+        done = run(["--size", "16x16", "--enable-write", "--prompt", "fix it", path],
                    env={"SLOPOMATIC_API_URL": api.url})
         check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-600:]}")
         check("does not compile" in done.stderr, "did not report the broken startup shader")
@@ -544,8 +570,8 @@ def windowed_turn():
         env = dict(os.environ)
         env.update({"SLOPOMATIC_API_URL": api.url, "SLOPOMATIC_MODEL": "m",
                     "SDL_VIDEODRIVER": "offscreen"})
-        child = subprocess.Popen([BINARY, "--size", "320x180", "--prompt", "make it magenta",
-                                  path],
+        child = subprocess.Popen([BINARY, "--size", "320x180", "--enable-write",
+                                  "--prompt", "make it magenta", path],
                                  env=env, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         # Give the turn time to finish, then ask the window to close.

@@ -7,6 +7,7 @@
 #include "agent/event.hpp"
 #include "agent/http.hpp"
 #include "agent/render_control.hpp"
+#include "agent/tools.hpp"
 #include "shader/store.hpp"
 #include "util/cancel.hpp"
 #include "util/error.hpp"
@@ -18,6 +19,7 @@ struct AgentOptions {
     std::string api_key;  // may legitimately be empty for local endpoints
     std::string model;
     bool vision = true;
+    bool allow_write = false;  // offer the whole-shader rewrite tool
 
     // A stop so that a model looping on tool calls cannot spin forever in a
     // batch run. The default is deliberately generous: a hard task is a long
@@ -69,6 +71,7 @@ private:
     HttpTransport& transport_;
     const CancelToken* cancel_ = nullptr;
     std::vector<Message> history_;
+    ToolOptions tool_options_;  // declared before tools_, which is built from it
     std::vector<ToolSpec> tools_;
 };
 

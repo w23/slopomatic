@@ -273,14 +273,22 @@ briefly, do not narrate at length.
 
 ### Tools
 
-Five, not four — `write` is added because a whole-shader rewrite is only ~2k tokens and
-avoids a whole class of patch failures.
+Five exist; four are offered. `write` was added because a whole-shader rewrite is only ~2k
+tokens and avoids a class of patch failures — and that turned out to be the problem.
+**Offered the tool, models use it for everything**: asked to change two lines they re-emit
+the file, and along the way quietly drop or "improve" code nobody asked them to touch, at
+the cost of a full rewrite's worth of tokens per round. So `write` is now opt-in
+(`--enable-write`), and the default tool set is edit-first.
+
+A tool that is not offered is also *refused* when called anyway, with the reason and a
+pointer to `edit`. Models carry habits between sessions and will call a tool that is not
+in the list; answering with a plain "unknown tool" invites them to try again.
 
 | Tool | Args | Behavior |
 | --- | --- | --- |
 | `read` | — | Full current source, line-numbered (`cat -n` style). |
 | `edit` | `old_string`, `new_string`, `replace_all?` | Exact string replacement. Errors if `old_string` is absent or non-unique (unless `replace_all`). No line/offset addressing. |
-| `write` | `content` | Replace the whole buffer. |
+| `write` | `content` | Replace the whole buffer. **Off unless `--enable-write`.** |
 | `compile` | — | Compile+link on the render thread. On success, swap the live program and save to disk. Returns the driver log either way. |
 | `screenshot` | — | Exactly what is on screen now. `slopomatic`: read back the back buffer between draw and swap. `headslop`: render one frame at `--time`, then read back. Downscaled to max 768 px, sent as PNG. |
 

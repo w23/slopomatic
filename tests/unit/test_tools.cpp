@@ -10,23 +10,22 @@ using namespace slop;
 using slop::test::FakeRender;
 using slop::test::TempDir;
 
-TEST_CASE("the advertised tool set depends only on vision") {
-    const auto with_vision = tool_specs(true);
-    const auto without = tool_specs(false);
-
-    CHECK(with_vision.size() == 5);
-    CHECK(without.size() == 4);
-
+TEST_CASE("the advertised tool set is edit-first, with write opted into") {
     auto names = [](const std::vector<ToolSpec>& specs) {
         std::string joined;
         for (const auto& spec : specs) joined += spec.name + " ";
         return joined;
     };
-    CHECK(names(with_vision) == "read edit write compile screenshot ");
-    CHECK(names(without).find("screenshot") == std::string::npos);
+
+    // The default: no whole-shader rewrite. It is the shape of the default
+    // that matters here -- a model offered `write` will use it for everything.
+    CHECK(names(tool_specs({})) == "read edit compile screenshot ");
+    CHECK(names(tool_specs({.screenshot = false, .write = false})) == "read edit compile ");
+    CHECK(names(tool_specs({.screenshot = true, .write = true})) ==
+          "read edit write compile screenshot ");
 
     // Every schema must be a valid JSON object, or the request is rejected.
-    for (const auto& spec : with_vision) {
+    for (const auto& spec : tool_specs({.screenshot = true, .write = true})) {
         const auto schema = nlohmann::json::parse(spec.parameters_json, nullptr, false);
         CAPTURE(spec.name);
         REQUIRE_FALSE(schema.is_discarded());
@@ -88,8 +87,9 @@ TEST_CASE("edit and write leave the change invisible until compile") {
         CHECK(store->source() == "colour = BLUE;\n");
         CHECK(outcome.text.find("compile") != std::string::npos);
     }
-    SUBCASE("write") {
-        const auto outcome = dispatch_tool("write", R"({"content":"brand new\n"})", *store, render);
+    SUBCASE("write, when it was asked for") {
+        const auto outcome = dispatch_tool("write", R"({"content":"brand new\n"})", *store, render,
+                                           {.screenshot = true, .write = true});
         CHECK(outcome.ok);
         CHECK(store->source() == "brand new\n");
     }
@@ -103,6 +103,30 @@ TEST_CASE("edit and write leave the change invisible until compile") {
 
     CHECK(store->dirty());
     CHECK(render.compiles == 0);  // nothing reached the GPU
+}
+
+TEST_CASE("a tool that was not offered is refused, with the reason") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "colour = RED;\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+
+    SUBCASE("write, which is off unless --enable-write") {
+        const auto outcome =
+            dispatch_tool("write", R"({"content":"whatever\n"})", *store, render);
+        CHECK_FALSE(outcome.ok);
+        CHECK(outcome.text.find("Use edit") != std::string::npos);
+        CHECK(store->source() == "colour = RED;\n");  // the shader is untouched
+        CHECK_FALSE(store->dirty());
+    }
+
+    SUBCASE("screenshot, which is off under --no-vision") {
+        const auto outcome = dispatch_tool("screenshot", "{}", *store, render,
+                                           {.screenshot = false, .write = false});
+        CHECK_FALSE(outcome.ok);
+        CHECK(outcome.text.find("vision off") != std::string::npos);
+        CHECK(render.captures == 0);
+    }
 }
 
 TEST_CASE("compile reports success and failure in terms the model can act on") {

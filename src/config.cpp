@@ -58,6 +58,10 @@ std::string usage(Mode mode) {
         "{}"
         "  --prompt TEXT     run one AI prompt against the shader\n"
         "  --no-vision       do not send screenshots to the model\n"
+        "  --enable-write    offer the model the `write` tool, which replaces the\n"
+        "                    whole shader at once. Off by default: given it, models\n"
+        "                    rewrite the file to change two lines, and lose the rest\n"
+        "                    on the way. Without it they have to edit.\n"
         "  --retries N       consecutive failures per request before asking\n"
         "                    whether to keep going (default 5; 0 fails at once).\n"
         "                    Asks on the terminal; in a pipe or CI it just fails.\n"
@@ -135,6 +139,8 @@ Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
             config.verbose = true;
         } else if (!no_more_options && arg == "--no-vision") {
             config.vision = false;
+        } else if (!no_more_options && arg == "--enable-write") {
+            config.allow_write = true;
         } else if (!no_more_options && arg == "--size") {
             auto value = value_for(arg);
             if (!value) return std::unexpected(value.error());
