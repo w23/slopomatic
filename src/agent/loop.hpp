@@ -21,6 +21,10 @@ struct AgentOptions {
     bool vision = true;
     bool allow_write = false;  // offer the whole-shader rewrite tool
 
+    // JSON objects merged over every request body, in order. Validated by the
+    // caller (check_request_params) so a typo fails at startup.
+    std::vector<std::string> request_params;
+
     // A stop so that a model looping on tool calls cannot spin forever in a
     // batch run. The default is deliberately generous: a hard task is a long
     // sequence of edit/compile/screenshot rounds, and cutting it short throws

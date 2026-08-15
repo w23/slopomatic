@@ -653,6 +653,34 @@ TEST_CASE("the endpoint URL is built without doubling the path") {
     CHECK(endpoint_for("http://h/v1/chat/completions") == "http://h/v1/chat/completions");
 }
 
+TEST_CASE("request parameters travel with every request, and are checked up front") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    ScriptedTransport transport{
+        {Step::stream({call_chunk("c1", "read", "{}")}), Step::stream({text_chunk("ok")})}};
+
+    auto options = fast_options();
+    options.request_params = {R"({"temperature":0.25})"};
+    Agent agent(std::move(options), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("hi").has_value());
+
+    const auto bodies = sent(transport);
+    REQUIRE(bodies.size() == 2);
+    for (const auto& body : bodies) CHECK(body["temperature"] == 0.25);  // not just the first
+
+    // A typo has to stop the program, not surface as an API error mid-session.
+    Config config;
+    config.api.url = "http://h/v1";
+    config.api.model = "m";
+    config.request_params = {"{not json"};
+    const auto usable = check_api_config(config);
+    REQUIRE_FALSE(usable.has_value());
+    CHECK(usable.error().message.find("valid JSON") != std::string::npos);
+}
+
 TEST_CASE("a misconfigured endpoint answers every prompt instead of hanging") {
     // Regression: the interactive UI waits for a TurnEnd per prompt, so a
     // session that gives up immediately would leave it showing "working"

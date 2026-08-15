@@ -38,8 +38,18 @@ struct ToolSpec {
     std::string parameters_json;  // JSON Schema object
 };
 
+// `extra` holds JSON object texts merged over the finished request body in
+// order, so a later one wins and nothing is protected: temperature, a
+// provider's thinking controls, or `messages` itself. Top-level keys are
+// replaced whole rather than merged into.
 std::string build_request_json(const std::string& model, const std::vector<Message>& messages,
-                               const std::vector<ToolSpec>& tools);
+                               const std::vector<ToolSpec>& tools,
+                               const std::vector<std::string>& extra = {});
+
+// Whether one such text is usable, so a typo is caught at startup rather than
+// on the first request. Keeps JSON out of the header, which is the point of
+// asking here rather than parsing at the call site.
+Status check_request_params(std::string_view json_text);
 
 struct Reply {
     std::string text;

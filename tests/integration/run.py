@@ -120,6 +120,7 @@ class MockAPI:
                     # Long enough to hold a tool result plus whatever the edit
                     # budget appended to it, which is what several cases check.
                     "last": str(body["messages"][-1].get("content"))[:600],
+                    "body": body,  # for whatever a case wants that is not above
                 })
 
                 plan = outer.script(index)
@@ -401,6 +402,33 @@ def agent_turn():
     check("Now it is yellow." in done.stderr, "assistant text never reached the sink")
     _, _, rows = read_png(png_for(path))
     check(rows[0][:3] == b"\xff\xff\x00", f"expected yellow, got {rows[0][:3]!r}")
+
+
+@scenario
+def agent_request_params():
+    """--params reaches the wire on every request, and a malformed one stops the
+    program before it sends anything at all."""
+    path = shader(name="params.glsl")
+
+    with MockAPI(lambda n: [say("ok")]) as api:
+        done = run(["--size", "16x16",
+                    "--params", '{"temperature":0.25,"reasoning":{"effort":"low"}}',
+                    "--params", '{"top_p":0.9}',
+                    "--prompt", "hi", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-300:]}")
+        body = api.seen[0]["body"]
+        check(body.get("temperature") == 0.25, f"temperature not sent: {body.get('temperature')}")
+        check(body.get("reasoning") == {"effort": "low"}, f"reasoning not sent: {body!r}")
+        check(body.get("top_p") == 0.9, "the second --params was dropped")
+        check(body.get("model") == "mock-model", "the merge clobbered the model")
+
+    with MockAPI(lambda n: [say("ok")]) as api:
+        done = run(["--size", "16x16", "--params", "{nope", "--prompt", "hi", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode != 0, "malformed parameters were accepted")
+        check("valid JSON" in done.stderr, f"unhelpful complaint: {done.stderr[-300:]}")
+        check(not api.seen, "sent a request despite the bad parameters")
 
 
 @scenario

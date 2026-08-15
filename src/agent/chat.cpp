@@ -121,8 +121,18 @@ Status check_api_error(const json& document) {
 
 }  // namespace
 
+Status check_request_params(std::string_view json_text) {
+    auto parsed = json::parse(json_text, nullptr, false);
+    if (parsed.is_discarded())
+        return fail("request parameters are not valid JSON: {}", json_text.substr(0, 200));
+    if (!parsed.is_object())
+        return fail("request parameters must be a JSON object, e.g. {{\"temperature\":0.7}}");
+    return {};
+}
+
 std::string build_request_json(const std::string& model, const std::vector<Message>& messages,
-                               const std::vector<ToolSpec>& tools) {
+                               const std::vector<ToolSpec>& tools,
+                               const std::vector<std::string>& extra) {
     json request;
     request["model"] = model;
     request["stream"] = true;
@@ -144,6 +154,15 @@ std::string build_request_json(const std::string& model, const std::vector<Messa
         }
         request["tools"] = std::move(specs);
         request["tool_choice"] = "auto";
+    }
+
+    // Last, and over the top of everything: the caller asked for these fields
+    // by name, and second-guessing which of them are ours to keep would only
+    // stand between a user and an endpoint they know better than we do.
+    for (const auto& text : extra) {
+        auto parsed = json::parse(text, nullptr, false);
+        if (parsed.is_discarded() || !parsed.is_object()) continue;  // checked at startup
+        for (const auto& field : parsed.items()) request[field.key()] = field.value();
     }
 
     return request.dump();

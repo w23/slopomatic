@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -195,6 +197,39 @@ TEST_CASE("SLOPOMATIC_FONT is the environment's way to say --font") {
     }
 
     clear_env();
+}
+
+TEST_CASE("--params and --params-file collect in the order they were given") {
+    clear_env();
+
+    auto inline_only = parse(Mode::Headless, {"--params", R"({"temperature":0.7})"});
+    REQUIRE(inline_only.has_value());
+    REQUIRE(inline_only->config.request_params.size() == 1);
+    CHECK(inline_only->config.request_params[0] == R"({"temperature":0.7})");
+
+    // Order is what decides which wins, so it has to be the order typed --
+    // not files first and flags after.
+    const auto directory = std::filesystem::temp_directory_path() / "slop-params-test";
+    std::filesystem::create_directories(directory);
+    const auto path = directory / "params.json";
+    { std::ofstream(path) << R"({"top_p":0.9})"; }
+
+    auto mixed = parse(Mode::Windowed, {"--params", R"({"a":1})", "--params-file", path.string(),
+                                        "--params", R"({"b":2})"});
+    REQUIRE(mixed.has_value());
+    REQUIRE(mixed->config.request_params.size() == 3);
+    CHECK(mixed->config.request_params[0] == R"({"a":1})");
+    CHECK(mixed->config.request_params[1] == R"({"top_p":0.9})");
+    CHECK(mixed->config.request_params[2] == R"({"b":2})");
+
+    // The contents are not judged here -- that is check_request_params, so the
+    // error names the right thing -- but an unreadable file is this layer's.
+    CHECK_FALSE(parse(Mode::Headless, {"--params-file", (directory / "absent.json").string()})
+                    .has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--params"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--params-file"}).has_value());
+
+    std::filesystem::remove_all(directory);
 }
 
 TEST_CASE("positional shader path, and -- stops option parsing") {

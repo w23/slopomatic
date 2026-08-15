@@ -2,7 +2,10 @@
 
 #include <charconv>
 #include <cstdlib>
+#include <fstream>
+#include <sstream>
 #include <string_view>
+#include <utility>
 
 namespace slop {
 namespace {
@@ -32,6 +35,15 @@ bool parse_float(std::string_view text, float& out) {
     return end != copy.c_str() && *end == '\0';
 }
 
+Result<std::string> read_file(std::string_view path) {
+    std::ifstream file{std::filesystem::path(path), std::ios::binary};
+    if (!file) return fail("cannot open '{}'", path);
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+    if (file.bad()) return fail("cannot read '{}'", path);
+    return std::move(buffer).str();
+}
+
 // "1920x1080"
 bool parse_size(std::string_view text, int& width, int& height) {
     const auto x = text.find('x');
@@ -57,6 +69,15 @@ std::string usage(Mode mode) {
         "{}"
         "{}"
         "  --prompt TEXT     run one AI prompt against the shader\n"
+        // {{ and }} because this whole block is a std::format string.
+        "  --params JSON     a JSON object merged into every request body, e.g.\n"
+        "                    '{{\"temperature\":0.7,\"reasoning\":{{\"effort\":\"high\"}}}}'.\n"
+        "                    Repeatable, applied in order, and nothing is protected:\n"
+        "                    model, messages, tools and stream can all be replaced.\n"
+        "                    Top-level keys are replaced whole, not merged into.\n"
+        "  --params-file PATH\n"
+        "                    the same, read from a file. Order among --params is the\n"
+        "                    order the flags appear in.\n"
         "  --no-vision       do not send screenshots to the model\n"
         "  --enable-write    offer the model the `write` tool, which replaces the\n"
         "                    whole shader at once. Off by default: given it, models\n"
@@ -206,6 +227,16 @@ Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
             if (!parse_int(*value, config.connect_timeout_seconds) ||
                 config.connect_timeout_seconds < 0)
                 return fail("bad --connect-timeout '{}', expected a non-negative integer", *value);
+        } else if (!no_more_options && arg == "--params") {
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            config.request_params.emplace_back(*value);
+        } else if (!no_more_options && arg == "--params-file") {
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            auto text = read_file(*value);
+            if (!text) return std::unexpected(text.error());
+            config.request_params.push_back(std::move(*text));
         } else if (!no_more_options && arg == "--prompt") {
             auto value = value_for(arg);
             if (!value) return std::unexpected(value.error());

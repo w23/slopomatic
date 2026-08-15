@@ -20,6 +20,48 @@ std::string chunk(const json& delta, const char* finish = nullptr) {
 
 }  // namespace
 
+TEST_CASE("extra request parameters are merged in, and may replace anything") {
+    std::vector<Message> history{{Role::User, "hi", {}, {}, {}}};
+    std::vector<ToolSpec> tools{
+        {"compile", "compile it", R"({"type":"object","properties":{},"required":[]})"}};
+
+    SUBCASE("fields this tool has no opinion about") {
+        const auto request = json::parse(build_request_json(
+            "m1", history, tools, {R"({"temperature":0.7,"reasoning":{"effort":"high"}})"}));
+        CHECK(request["temperature"] == 0.7);
+        CHECK(request["reasoning"]["effort"] == "high");
+        CHECK(request["model"] == "m1");  // everything else is untouched
+        CHECK(request["messages"].size() == 1);
+    }
+
+    SUBCASE("later ones win, and top-level keys are replaced whole") {
+        const auto request = json::parse(
+            build_request_json("m1", history, tools,
+                               {R"({"reasoning":{"effort":"high","exclude":true}})",
+                                R"({"reasoning":{"effort":"low"}})"}));
+        CHECK(request["reasoning"]["effort"] == "low");
+        CHECK_FALSE(request["reasoning"].contains("exclude"));  // replaced, not merged
+    }
+
+    SUBCASE("nothing is protected, including what the agent set itself") {
+        const auto request = json::parse(build_request_json(
+            "m1", history, tools, {R"({"model":"other","stream":false,"tools":[]})"}));
+        CHECK(request["model"] == "other");
+        CHECK(request["stream"] == false);
+        CHECK(request["tools"].empty());
+    }
+}
+
+TEST_CASE("check_request_params refuses what would only fail later") {
+    CHECK(check_request_params(R"({"temperature":0.7})").has_value());
+    CHECK(check_request_params("{}").has_value());
+
+    CHECK_FALSE(check_request_params("{not json").has_value());
+    CHECK_FALSE(check_request_params("[1,2]").has_value());   // an array is not a body
+    CHECK_FALSE(check_request_params("\"text\"").has_value());
+    CHECK_FALSE(check_request_params("").has_value());
+}
+
 TEST_CASE("build_request_json produces the expected wire shape") {
     std::vector<Message> history{
         {Role::System, "be brief", {}, {}, {}},

@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "util/error.hpp"
 
@@ -65,6 +66,12 @@ struct Config {
     // before the turn is abandoned. Only a runaway stop, so it is set high
     // enough that an honest long task never meets it. 0 means no limit.
     int max_iterations = 256;
+
+    // JSON objects merged into every request body, in the order the flags were
+    // given (`--params`, `--params-file`). This is the escape hatch for
+    // everything the wire format has that this tool has no opinion about --
+    // temperature, a provider's thinking controls, sampler settings.
+    std::vector<std::string> request_params;
 
     ApiConfig api;
 

@@ -55,7 +55,8 @@ Agent::Agent(AgentOptions options, ShaderStore& store, RenderControl& render,
 }
 
 Result<Reply> Agent::request_completion() {
-    const std::string body = build_request_json(options_.model, history_, tools_);
+    const std::string body =
+        build_request_json(options_.model, history_, tools_, options_.request_params);
 
     HttpRequest request;
     request.url = endpoint_;

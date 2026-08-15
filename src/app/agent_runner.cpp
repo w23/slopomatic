@@ -15,12 +15,19 @@ Result<AgentOptions> options_from(const Config& config) {
     if (config.api.model.empty())
         return fail("no model: set SLOPOMATIC_MODEL (or OPENAI_MODEL)");
 
+    // Checked here rather than at the first request: a typo in --params should
+    // stop the program, not appear as an API error ten seconds into a session.
+    for (const auto& params : config.request_params)
+        if (auto usable = check_request_params(params); !usable)
+            return std::unexpected(usable.error());
+
     AgentOptions options;
     options.base_url = config.api.url;
     options.api_key = config.api.key;
     options.model = config.api.model;
     options.vision = config.vision;
     options.allow_write = config.allow_write;
+    options.request_params = config.request_params;
     options.max_retries = config.retries;
     options.max_iterations = config.max_iterations;
     options.max_edits_between_compiles = config.max_edits_between_compiles;

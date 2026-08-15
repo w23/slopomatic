@@ -61,6 +61,23 @@ the effect of, and when the compile fails it cannot tell which one broke things,
 starts rewriting. Compiling early keeps each failure next to its cause. Pass `0` to either
 flag to lift that half of the limit.
 
+### Request parameters
+
+`--params '<json>'` merges a JSON object into every request body, and
+`--params-file PATH` does the same from a file. Both are repeatable and are applied in the
+order they appear, so a later one wins; top-level keys are replaced whole rather than
+merged into.
+
+```sh
+./build/slopomatic --params '{"temperature":0.7,"reasoning":{"effort":"high"}}' shader.glsl
+./build/slopomatic --params-file ~/.config/slopomatic/params.json shader.glsl
+```
+
+Nothing is protected — `model`, `messages`, `tools` and `stream` can all be replaced,
+because the endpoints this speaks to differ in ways no flag could anticipate, and you know
+yours better than this tool does. Malformed JSON is refused at startup rather than on the
+first request.
+
 ### When the endpoint misbehaves
 
 Transport failures, 408, 429 and 5xx are retried every 5 s; other 4xx (a bad key, a
@@ -142,10 +159,10 @@ the agent tests use a fake transport in-process, and the integration tests run a
 OpenAI-compatible endpoint on an ephemeral local port. Every test carries its own timeout,
 so a hang fails the suite rather than blocking it.
 
-- **Unit** (102 cases) — shader store, config and env precedence, base64, image downscale,
+- **Unit** (106 cases) — shader store, config and env precedence, base64, image downscale,
   the font search, the chat wire format and stream parser, tool dispatch, the transcript
   model, and the whole agent turn loop against a scripted fake transport.
-- **Integration** (20 cases, plus 3 windowed) — rendering and PNG orientation, compiler
+- **Integration** (21 cases, plus 3 windowed) — rendering and PNG orientation, compiler
   line numbers, the CLI exit-code matrix, and full agent turns over real SSE, including
   repair of a broken shader, retry and cancellation behaviour, and turns driven through
   the windowed binary.

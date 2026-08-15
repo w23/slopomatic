@@ -255,6 +255,20 @@ Robustness, deliberately minimal for now:
 - If a server ignores `stream: true` and returns one whole JSON body, the reply is parsed
   from that instead. Cheap insurance for the "OpenAI-like" long tail.
 
+### Request parameters
+
+`--params '<json>'` and `--params-file PATH` merge JSON objects into the request body, in
+flag order, top-level keys replaced whole. **Nothing is protected**, `messages` and `tools`
+included: the endpoints this talks to disagree about how to ask for anything beyond the
+common core — thinking budgets, sampler settings, template arguments — and a whitelist
+would be a permanent guessing game about a wire format we do not own. The user knows their
+endpoint; the tool does not.
+
+Validated at startup (`check_request_params`), not at the first request, so a typo stops
+the program instead of appearing as an API error ten seconds into a session. The check
+lives in `chat.cpp` because nlohmann is a private dependency of `slop_agent` and `Config`
+must not grow a JSON type in its header.
+
 Vision is assumed **on** unless `--no-vision` is passed. (There is no portable way to
 detect it: OpenAI's `/v1/models` returns only id/created/owned_by; only OpenRouter and
 ollama expose modality metadata, via incompatible endpoints.)
