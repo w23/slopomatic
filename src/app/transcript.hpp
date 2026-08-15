@@ -20,9 +20,12 @@ struct TranscriptEntry {
     std::string name;  // tool name, for Kind::Tool
     std::string text;  // the one-line summary: "ok" / "failed" for tools
 
-    // The full arguments and the full result. Kept always, shown only in the
-    // verbose view -- the point of a transcript is that nothing is thrown away.
-    std::string detail;
+    // The call as it was made and the result it got, in full. Kept always,
+    // shown only in the verbose view -- the point of a transcript is that
+    // nothing is thrown away. Two fields rather than one block of text because
+    // an `edit`'s arguments are drawn as a diff while its result is plain.
+    std::string arguments;
+    std::string result;
 
     bool ok = true;
     bool streaming = false;  // a line still being appended to

@@ -83,3 +83,29 @@ TEST_CASE("paint is a no-op while colour is off, so a redirected log stays plain
     CHECK(ansi::code(ansi::Style::Red).empty());
     CHECK(ansi::reset().empty());
 }
+
+TEST_CASE("the parsed form carries the markers as data, for a display with its own colours") {
+    const auto lines = parse_edit_diff(
+        R"({"old_string":"a\nb","new_string":"c","replace_all":true})");
+    REQUIRE(lines.has_value());
+    REQUIRE(lines->size() == 4);
+
+    // The note first: it changes what the two sides below it mean.
+    CHECK((*lines)[0].kind == EditDiffLine::Kind::Note);
+    CHECK((*lines)[0].text == "(every occurrence)");
+    CHECK((*lines)[1].kind == EditDiffLine::Kind::Removed);
+    CHECK((*lines)[1].text == "a");  // no marker: that is the caller's to add
+    CHECK((*lines)[2].kind == EditDiffLine::Kind::Removed);
+    CHECK((*lines)[2].text == "b");
+    CHECK((*lines)[3].kind == EditDiffLine::Kind::Added);
+    CHECK((*lines)[3].text == "c");
+}
+
+TEST_CASE("both renderings refuse the same arguments") {
+    for (const char* arguments : {"not json at all", R"({"old_string":"a"})",
+                                  R"({"old_string":"","new_string":""})"}) {
+        CAPTURE(arguments);
+        CHECK(!parse_edit_diff(arguments).has_value());
+        CHECK(!format_edit_diff(arguments).has_value());
+    }
+}

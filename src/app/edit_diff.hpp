@@ -3,8 +3,22 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace slop {
+
+// One line of the diff, without its marker. `Note` is the standalone remark
+// about replace_all, which belongs to neither side of the change.
+struct EditDiffLine {
+    enum class Kind { Removed, Added, Note };
+
+    Kind kind = Kind::Removed;
+    std::string text;
+};
+
+// The diff as lines, for a display with its own idea of colour -- the overlay
+// draws ImGui colours, not escape sequences. Same nullopt rule as below.
+std::optional<std::vector<EditDiffLine>> parse_edit_diff(std::string_view arguments_json);
 
 // Renders an `edit` tool call's arguments as a diff: every line of old_string
 // as a red `-`, every line of new_string as a green `+`. No matching and no

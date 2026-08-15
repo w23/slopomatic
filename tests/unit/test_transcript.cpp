@@ -297,11 +297,13 @@ TEST_CASE("tool entries keep the full arguments and result for the verbose view"
     transcript.render(AgentEvent{AgentEvent::Kind::ToolCall, "edit",
                                  R"({"old_string":"RED","new_string":"BLUE"})", true});
     REQUIRE(transcript.entries().size() == 1);
-    CHECK(transcript.entries()[0].detail.find("old_string") != std::string::npos);
+    CHECK(transcript.entries()[0].arguments.find("old_string") != std::string::npos);
+    CHECK(transcript.entries()[0].result.empty());
 
     transcript.render(
         AgentEvent{AgentEvent::Kind::ToolResult, "edit", "replaced 1 occurrence(s)", true});
     CHECK(transcript.entries()[0].text == "ok");  // summary stays short
-    CHECK(transcript.entries()[0].detail.find("old_string") != std::string::npos);
-    CHECK(transcript.entries()[0].detail.find("replaced 1") != std::string::npos);
+    // The two stay apart: the arguments are drawn as a diff, the result is not.
+    CHECK(transcript.entries()[0].arguments.find("old_string") != std::string::npos);
+    CHECK(transcript.entries()[0].result == "replaced 1 occurrence(s)");
 }

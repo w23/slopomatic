@@ -205,7 +205,7 @@ while the model works.
 | --- | --- |
 | `Enter` | send |
 | `Ctrl+Enter` | newline |
-| `F1` | full transcript: the model's thinking, and every tool's arguments and result |
+| `F1` | full transcript: the model's thinking, and every tool's arguments and result — an `edit` as the same diff the log shows |
 | `F11` | show/hide the overlay |
 | `F12` | fullscreen |
 | `Esc` | quit (twice if the text box has focus) |

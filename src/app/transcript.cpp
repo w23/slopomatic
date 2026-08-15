@@ -61,7 +61,7 @@ TranscriptEntry& Transcript::open_line(TranscriptEntry::Kind kind) {
         return entries_.back();
 
     close_lines();
-    entries_.push_back(TranscriptEntry{kind, {}, {}, {}, true, true});
+    entries_.push_back(TranscriptEntry{kind, {}, {}, {}, {}, true, true});
     return entries_.back();
 }
 
@@ -112,7 +112,7 @@ void Transcript::render(const AgentEvent& event) {
             // every call it holds is now in the log, this one first.
             pending_.clear();
             entries_.push_back(TranscriptEntry{TranscriptEntry::Kind::Tool, event.name, "...",
-                                               event.text, true, false});
+                                               event.text, {}, true, false});
             status_ = status_for(event.name);
             break;
 
@@ -125,8 +125,8 @@ void Transcript::render(const AgentEvent& event) {
                 entry->ok = event.ok;
                 entry->text = event.ok ? "ok" : "failed";
                 if (!event.text.empty()) {
-                    if (!entry->detail.empty()) entry->detail += "\n";
-                    entry->detail += event.text;
+                    if (!entry->result.empty()) entry->result += "\n";
+                    entry->result += event.text;
                 }
                 break;
             }
@@ -153,13 +153,13 @@ void Transcript::render(const AgentEvent& event) {
         case AgentEvent::Kind::Notice:
             close_lines();
             entries_.push_back(
-                TranscriptEntry{TranscriptEntry::Kind::Notice, {}, event.text, {}, true, false});
+                TranscriptEntry{TranscriptEntry::Kind::Notice, {}, event.text, {}, {}, true, false});
             break;
 
         case AgentEvent::Kind::Error:
             close_lines();
             entries_.push_back(
-                TranscriptEntry{TranscriptEntry::Kind::Error, {}, event.text, {}, false, false});
+                TranscriptEntry{TranscriptEntry::Kind::Error, {}, event.text, {}, {}, false, false});
             break;
 
         case AgentEvent::Kind::TurnEnd:
@@ -177,14 +177,14 @@ void Transcript::render(const AgentEvent& event) {
 void Transcript::add_user(std::string text) {
     close_lines();
     entries_.push_back(
-        TranscriptEntry{TranscriptEntry::Kind::User, {}, std::move(text), {}, true, false});
+        TranscriptEntry{TranscriptEntry::Kind::User, {}, std::move(text), {}, {}, true, false});
     status_ = "thinking";
     touch();
 }
 
 void Transcript::add_error(std::string text) {
     entries_.push_back(
-        TranscriptEntry{TranscriptEntry::Kind::Error, {}, std::move(text), {}, false, false});
+        TranscriptEntry{TranscriptEntry::Kind::Error, {}, std::move(text), {}, {}, false, false});
     touch();
 }
 

@@ -6,8 +6,12 @@
 #include <imgui_impl_sdl3.h>
 #include <misc/cpp/imgui_stdlib.h>
 
+#include <optional>
+#include <string_view>
 #include <utility>
+#include <vector>
 
+#include "app/edit_diff.hpp"
 #include "util/font.hpp"
 #include "util/log.hpp"
 #include "util/utf8.hpp"
@@ -20,6 +24,11 @@ constexpr ImVec4 kToolColour{0.60f, 0.60f, 0.62f, 1.0f};
 constexpr ImVec4 kFailColour{1.00f, 0.55f, 0.45f, 1.0f};
 constexpr ImVec4 kHintColour{0.55f, 0.55f, 0.58f, 1.0f};
 constexpr ImVec4 kThinkColour{0.48f, 0.52f, 0.45f, 1.0f};
+// The two sides of an `edit`. Their own colours rather than the failure red,
+// because a removed line is not an error, and both are read over a moving
+// shader -- which is why they are lighter than a terminal's red and green.
+constexpr ImVec4 kRemovedColour{1.00f, 0.58f, 0.55f, 1.0f};
+constexpr ImVec4 kAddedColour{0.60f, 0.90f, 0.60f, 1.0f};
 
 // Never `ImGui::TextWrapped("prefix %s", ...)`. ImGui formats through one fixed
 // 3 KB scratch buffer (`g.TempBuffer`, imgui.cpp) for every format string
@@ -37,13 +46,50 @@ void draw_wrapped(const char* prefix, std::string_view text) {
     ImGui::PopTextWrapPos();
 }
 
-void draw_detail(const std::string& detail) {
-    if (detail.empty()) return;
-    ImGui::PushStyleColor(ImGuiCol_Text, kHintColour);
-    ImGui::Indent();
-    draw_wrapped(nullptr, detail);
-    ImGui::Unindent();
+void draw_block(const ImVec4& colour, std::string_view text) {
+    if (text.empty()) return;
+    ImGui::PushStyleColor(ImGuiCol_Text, colour);
+    draw_wrapped(nullptr, text);
     ImGui::PopStyleColor();
+}
+
+// The verbose view of a tool call: what was asked for, then what came back.
+// An `edit` is drawn as the same diff the log gets, and for the same reason --
+// two blocks of shader source wrapped in JSON escapes are unreadable exactly
+// where reading matters most. The log's own renderer cannot be reused as it
+// stands: it paints with escape sequences, which ImGui would draw literally.
+void draw_detail(const TranscriptEntry& entry) {
+    if (entry.arguments.empty() && entry.result.empty()) return;
+    ImGui::Indent();
+
+    std::optional<std::vector<EditDiffLine>> diff;
+    if (entry.name == "edit") diff = parse_edit_diff(entry.arguments);
+
+    if (diff) {
+        for (const auto& line : *diff) {
+            switch (line.kind) {
+                case EditDiffLine::Kind::Removed:
+                    draw_block(kRemovedColour, "- " + line.text);
+                    break;
+                case EditDiffLine::Kind::Added:
+                    draw_block(kAddedColour, "+ " + line.text);
+                    break;
+                case EditDiffLine::Kind::Note:
+                    draw_block(kHintColour, line.text);
+                    break;
+            }
+        }
+    } else {
+        // Anything else, and an edit that would not parse: a call we could not
+        // read is exactly the one worth seeing raw.
+        draw_block(kHintColour, entry.arguments);
+    }
+
+    // A failed result is nearly always the compiler talking, and that is what
+    // the detail was opened for; a successful one is a receipt. Same split the
+    // log makes.
+    draw_block(entry.ok ? kHintColour : kFailColour, entry.result);
+    ImGui::Unindent();
 }
 
 void draw_entry(const TranscriptEntry& entry, bool verbose) {
@@ -69,7 +115,7 @@ void draw_entry(const TranscriptEntry& entry, bool verbose) {
             ImGui::PushStyleColor(ImGuiCol_Text, entry.ok ? kToolColour : kFailColour);
             draw_wrapped("  ", "[" + entry.name + " " + entry.text + "]");
             ImGui::PopStyleColor();
-            if (verbose) draw_detail(entry.detail);
+            if (verbose) draw_detail(entry);
             break;
 
         case TranscriptEntry::Kind::Notice:

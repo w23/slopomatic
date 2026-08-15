@@ -669,6 +669,11 @@ tool results. What varies is who shows it.
   drew two empty rows before the tool call it was announcing, and a delta that was
   *only* newlines drew an empty line of its own. Newlines *inside* a line are the model's
   own paragraphing and are left alone. The overlay lays lines out; the model does not.
+- **An `edit` is a diff in both**, and from one source: `parse_edit_diff` returns marked
+  lines, the log's `format_edit_diff` is the escape-sequence painting laid over those, and
+  the overlay draws the same lines in ImGui colours — escape sequences would be drawn
+  literally there. It is also why a tool entry keeps its arguments and its result in two
+  fields rather than one block of text: one of them is a diff and the other is not.
 
 Reasoning is display-only and never enters the chat history: `Message` has nowhere to put
 it, so it cannot be sent back to the model by accident.
