@@ -269,6 +269,39 @@ the program instead of appearing as an API error ten seconds into a session. The
 lives in `chat.cpp` because nlohmann is a private dependency of `slop_agent` and `Config`
 must not grow a JSON type in its header.
 
+### Thinking budget
+
+`--max-thinking-seconds N` (default 0 = off) bounds how long a model may deliberate
+without having said anything. It is measured in **seconds, not tokens**: there is no
+tokeniser here and there will not be one, and seconds are what a livecoder is actually
+losing.
+
+What a client can do about it is limited, and the design admits it. Over
+`/chat/completions` nothing here can end a generation's thinking — the token that closes
+it is the server's to emit, and there is no channel into an in-flight generation. So the
+mechanism is: abandon the response (the progress callback returns false, aborting the
+transfer) and re-issue the request with a synthetic user message telling the model to act.
+Same shape as the "you edited but did not compile" nudge, and for the same reason: a
+synthetic user message is the only thing every endpoint accepts.
+
+Consequences, all deliberate:
+
+- The thinking already produced is discarded. It never entered the history in the first
+  place, so nothing is lost that would have been kept — but the prompt is paid for twice.
+- **Only until the model commits.** `StreamParser::answering()` goes true on the first
+  word of content or the first tool-call fragment, and the budget stops applying there.
+  Interrupting a model mid-answer would throw away the part worth having.
+- Three interruptions per turn (`kMaxThinkingInterruptions`), then the turn fails with a
+  message naming the flag. A model that ignores three escalating demands to act will not
+  answer the fourth.
+- Aborting via the progress callback is indistinguishable at the curl level from a user
+  cancel — both surface as `CURLE_ABORTED_BY_CALLBACK` — so the transport reports which it
+  was, and the agent checks its own flag before anything else. Without that, a budget
+  interruption would be classified as a transport failure and *retried*.
+
+Where the endpoint has a thinking budget of its own, `--params` is the better route: the
+server can stop mid-thought, and nothing is thrown away.
+
 Vision is assumed **on** unless `--no-vision` is passed. (There is no portable way to
 detect it: OpenAI's `/v1/models` returns only id/created/owned_by; only OpenRouter and
 ollama expose modality metadata, via incompatible endpoints.)

@@ -147,6 +147,21 @@ TEST_CASE("--stall-timeout and --connect-timeout take non-negative seconds") {
     CHECK_FALSE(parse(Mode::Headless, {"--connect-timeout", "-1"}).has_value());
 }
 
+TEST_CASE("--max-thinking-seconds is off unless asked for") {
+    clear_env();
+    auto bare = parse(Mode::Headless, {});
+    REQUIRE(bare.has_value());
+    CHECK(bare->config.max_thinking_seconds == 0);
+
+    auto parsed = parse(Mode::Windowed, {"--max-thinking-seconds", "45"});
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->config.max_thinking_seconds == 45);
+
+    CHECK_FALSE(parse(Mode::Headless, {"--max-thinking-seconds", "-1"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--max-thinking-seconds", "forever"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--max-thinking-seconds"}).has_value());
+}
+
 TEST_CASE("--font and --font-size are windowed-only") {
     clear_env();
 

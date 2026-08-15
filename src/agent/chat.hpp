@@ -74,6 +74,12 @@ public:
     Status feed(std::string_view payload);
 
     bool done() const { return done_; }
+
+    // True once anything but thinking has arrived -- a word of the answer, or
+    // the first fragment of a tool call. Past this point the model is no longer
+    // deliberating, which is what a thinking budget is about.
+    bool answering() const { return !reply_.text.empty() || !partial_.empty(); }
+
     Reply take();
 
 private:

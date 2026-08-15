@@ -458,6 +458,104 @@ TEST_CASE("once bytes arrive the wait is over, but a stall mid-stream still coun
     CHECK(transport.stall_timeout_seen == 0);
 }
 
+namespace {
+
+std::string reasoning_chunk(const std::string& text) {
+    return json{{"choices", json::array({{{"index", 0},
+                                          {"delta", {{"reasoning_content", text}}},
+                                          {"finish_reason", nullptr}}})}}
+        .dump();
+}
+
+}  // namespace
+
+TEST_CASE("a model still thinking past its budget is interrupted and told to act") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+
+    ScriptedTransport transport{{
+        // Thinking starts, and 70 seconds later still nothing but thinking.
+        Step::stream({reasoning_chunk("let me consider every possibility")})
+            .stalling({{5.0, 200}, {70.0, 9000}}),
+        Step::stream({text_chunk("right, doing it")}),
+    }};
+
+    auto options = fast_options();
+    options.max_thinking_seconds = 60;
+    Agent agent(std::move(options), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("make it red").has_value());
+
+    CHECK(transport.requests.size() == 2);  // asked again, not failed
+    CHECK(observer.count(AgentEvent::Kind::Notice) == 1);
+    CHECK(observer.count(AgentEvent::Kind::Error) == 0);  // this is not a failure
+
+    const auto bodies = sent(transport);
+    const auto& messages = bodies[1]["messages"];
+    const auto& nudge = messages[messages.size() - 1];
+    CHECK(nudge["role"] == "user");
+    CHECK(std::string(nudge["content"]).find("interrupted") != std::string::npos);
+}
+
+TEST_CASE("a model that has started answering is left alone") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+
+    // Thinking, then the answer starts. The budget stops applying there, even
+    // though the response takes far longer than it overall.
+    ScriptedTransport transport{{Step::stream({reasoning_chunk("hmm"), text_chunk("done")})
+                                     .stalling({{5.0, 200}, {600.0, 9000}})}};
+
+    auto options = fast_options();
+    options.max_thinking_seconds = 60;
+    Agent agent(std::move(options), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("make it red").has_value());
+
+    CHECK(transport.requests.size() == 1);
+    CHECK(observer.count(AgentEvent::Kind::Notice) == 0);
+}
+
+TEST_CASE("a model that only ever thinks gives up rather than looping forever") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+
+    ScriptedTransport transport;
+    for (int i = 0; i < 10; ++i)
+        transport.steps.push_back(Step::stream({reasoning_chunk("thinking...")})
+                                      .stalling({{1.0, 10}, {90.0, 900}}));
+
+    auto options = fast_options();
+    options.max_thinking_seconds = 30;
+    Agent agent(std::move(options), *store, render, observer, transport);
+
+    const auto status = agent.run_turn("make it red");
+    REQUIRE_FALSE(status.has_value());
+    CHECK(status.error().message.find("--max-thinking-seconds") != std::string::npos);
+    CHECK(transport.requests.size() == 4);  // three nudges, then done trying
+}
+
+TEST_CASE("without a budget the model may think for as long as it likes") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    ScriptedTransport transport{{Step::stream({reasoning_chunk("hmm"), text_chunk("done")})
+                                     .stalling({{1.0, 10}, {3600.0, 90000}})}};
+
+    Agent agent(fast_options(), *store, render, observer, transport);  // 0 by default
+    REQUIRE(agent.run_turn("hi").has_value());
+    CHECK(transport.requests.size() == 1);
+}
+
 TEST_CASE("a 4xx fails immediately; retrying a bad request can never help") {
     TempDir dir;
     auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));

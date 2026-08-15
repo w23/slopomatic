@@ -51,6 +51,10 @@ struct AgentOptions {
     // is measured in minutes.
     int stall_timeout_seconds = 300;
     int connect_timeout_seconds = 10;
+
+    // Seconds the model may spend thinking before it has said anything at all.
+    // 0 leaves it alone. See Config for what happens when it is exceeded.
+    int max_thinking_seconds = 0;
 };
 
 // Runs on the agent thread. Never touches GL: everything goes through
@@ -66,6 +70,9 @@ public:
     Status run_turn(std::string user_text);
 
     static constexpr const char* kCancelled = "cancelled";
+    // Internal to one turn: request_completion reports it, run_turn answers it
+    // by asking again with a nudge. It never reaches a caller.
+    static constexpr const char* kThoughtTooLong = "thought for too long";
 
     // One chat history for the whole process lifetime.
     const std::vector<Message>& history() const { return history_; }

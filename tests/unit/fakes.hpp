@@ -104,24 +104,30 @@ struct ScriptedTransport : HttpTransport {
             return std::unexpected(HttpError{0, "script exhausted", false});
 
         const Step& step = steps[served++];
+
+        HttpResponse response;
+        response.status = 200;
+        const bool answers = !step.transport_failure && step.status < 400;
+        if (answers && step.as_whole_body) {
+            response.body = step.body;  // sse_events stays 0, forcing the fallback
+        } else if (answers) {
+            for (const auto& event : step.events) {
+                on_event(event);
+                ++response.sse_events;
+            }
+        }
+
+        // After the events, because a progress tick is what the caller sees
+        // while a response is arriving -- by then some of it has.
         if (request.on_progress)
-            for (const auto& [elapsed, bytes] : step.progress) request.on_progress(elapsed, bytes);
+            for (const auto& [elapsed, bytes] : step.progress)
+                if (!request.on_progress(elapsed, bytes))
+                    return std::unexpected(HttpError{0, "abandoned by the caller", false});
 
         if (step.transport_failure)
             return std::unexpected(HttpError{0, "connection refused", false});
         if (step.status >= 400)
             return std::unexpected(HttpError{step.status, "server said no", false});
-
-        HttpResponse response;
-        response.status = 200;
-        if (step.as_whole_body) {
-            response.body = step.body;
-            return response;  // sse_events stays 0, forcing the fallback path
-        }
-        for (const auto& event : step.events) {
-            on_event(event);
-            ++response.sse_events;
-        }
         return response;
     }
 };

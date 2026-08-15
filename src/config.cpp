@@ -104,6 +104,13 @@ std::string usage(Mode mode) {
         "                    30s while it lasts.\n"
         "  --connect-timeout SEC\n"
         "                    seconds to establish the connection (default 10; 0 waits)\n"
+        "  --max-thinking-seconds SEC\n"
+        "                    drop the request if the model thinks this long without\n"
+        "                    saying anything, and ask again telling it to act\n"
+        "                    (default 0, meaning let it think). Only until the first\n"
+        "                    word of an answer: a model already answering is never\n"
+        "                    interrupted. If your endpoint has a thinking budget of\n"
+        "                    its own, --params is the better way to ask for it.\n"
         "  -v, --verbose     debug logging\n"
         "  -h, --help        this text\n"
         "\n"
@@ -227,6 +234,13 @@ Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
             if (!parse_int(*value, config.connect_timeout_seconds) ||
                 config.connect_timeout_seconds < 0)
                 return fail("bad --connect-timeout '{}', expected a non-negative integer", *value);
+        } else if (!no_more_options && arg == "--max-thinking-seconds") {
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            if (!parse_int(*value, config.max_thinking_seconds) ||
+                config.max_thinking_seconds < 0)
+                return fail("bad --max-thinking-seconds '{}', expected a non-negative integer",
+                            *value);
         } else if (!no_more_options && arg == "--params") {
             auto value = value_for(arg);
             if (!value) return std::unexpected(value.error());

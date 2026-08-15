@@ -34,6 +34,7 @@ Result<AgentOptions> options_from(const Config& config) {
     options.max_edit_lines_between_compiles = config.max_edit_lines_between_compiles;
     options.stall_timeout_seconds = config.stall_timeout_seconds;
     options.connect_timeout_seconds = config.connect_timeout_seconds;
+    options.max_thinking_seconds = config.max_thinking_seconds;
     return options;
 }
 

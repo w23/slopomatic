@@ -83,6 +83,7 @@ struct ProgressState {
     const CancelToken* cancel = nullptr;
     const ProgressCallback* on_progress = nullptr;
     std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+    bool stopped_by_caller = false;  // the callback gave up, as opposed to a cancel
 };
 
 // Called by libcurl at least once a second for the life of the transfer, which
@@ -97,7 +98,10 @@ int progress_callback(void* user, curl_off_t, curl_off_t received, curl_off_t, c
     if (state->on_progress != nullptr && *state->on_progress) {
         const std::chrono::duration<double> elapsed =
             std::chrono::steady_clock::now() - state->started;
-        (*state->on_progress)(elapsed.count(), static_cast<long long>(received));
+        if (!(*state->on_progress)(elapsed.count(), static_cast<long long>(received))) {
+            state->stopped_by_caller = true;
+            return 1;
+        }
     }
     return 0;
 }
@@ -160,8 +164,14 @@ HttpResult CurlTransport::post_sse(const HttpRequest& request, const SseCallback
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);
     curl_slist_free_all(headers);
 
-    if (code == CURLE_ABORTED_BY_CALLBACK)
+    if (code == CURLE_ABORTED_BY_CALLBACK) {
+        // Two ways to end up here, and they mean opposite things to the caller:
+        // a cancel is the user leaving, while a caller that gave up on this
+        // particular response usually wants to ask again.
+        if (progress.stopped_by_caller && !(cancel_ != nullptr && cancel_->cancelled()))
+            return std::unexpected(HttpError{0, "abandoned by the caller", false});
         return std::unexpected(HttpError{0, "cancelled", true});
+    }
     if (code != CURLE_OK)
         return std::unexpected(
             HttpError{0, detail[0] != '\0' ? detail : curl_easy_strerror(code), false});

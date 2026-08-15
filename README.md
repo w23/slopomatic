@@ -78,6 +78,24 @@ because the endpoints this speaks to differ in ways no flag could anticipate, an
 yours better than this tool does. Malformed JSON is refused at startup rather than on the
 first request.
 
+### Thinking budget
+
+`--max-thinking-seconds N` (default 0, meaning no limit) drops a request in which the
+model has been thinking for N seconds without saying anything, and asks again with an
+instruction to stop deliberating and take the smallest useful step. Three interruptions in
+one turn and it gives up rather than burning prompts forever.
+
+Only deliberation counts: once the first word of an answer or the first tool call arrives,
+the request is never interrupted, however long it then takes.
+
+This is a client-side blunt instrument, and worth understanding before relying on it.
+Through `/chat/completions` there is no way to end a generation's thinking from here — the
+closing token is the server's to emit — so all a client can do is hang up and ask again.
+The thinking done so far is lost (reasoning never enters the history anyway) and the
+prompt is paid for twice. If your endpoint has a thinking budget of its own — llama.cpp's
+`reasoning_budget`, an OpenRouter `reasoning` block, an Anthropic `thinking` budget —
+`--params` is the better way to ask, because the server can actually stop mid-thought.
+
 ### When the endpoint misbehaves
 
 Transport failures, 408, 429 and 5xx are retried every 5 s; other 4xx (a bad key, a
@@ -159,7 +177,7 @@ the agent tests use a fake transport in-process, and the integration tests run a
 OpenAI-compatible endpoint on an ephemeral local port. Every test carries its own timeout,
 so a hang fails the suite rather than blocking it.
 
-- **Unit** (106 cases) — shader store, config and env precedence, base64, image downscale,
+- **Unit** (111 cases) — shader store, config and env precedence, base64, image downscale,
   the font search, the chat wire format and stream parser, tool dispatch, the transcript
   model, and the whole agent turn loop against a scripted fake transport.
 - **Integration** (21 cases, plus 3 windowed) — rendering and PNG orientation, compiler

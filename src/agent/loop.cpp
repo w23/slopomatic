@@ -32,6 +32,11 @@ constexpr const char* kSystemPrompt =
 // that a stuck run is obvious, rarely enough that a slow one is not spammed.
 constexpr int kSilenceNoticeSeconds = 30;
 
+// How many times one turn may be interrupted for thinking too long before the
+// turn is given up on. A model that ignores three escalating demands to act is
+// not going to answer the fourth, and each attempt costs a full prompt.
+constexpr int kMaxThinkingInterruptions = 3;
+
 std::string join_endpoint(std::string base) {
     while (!base.empty() && base.back() == '/') base.pop_back();
     if (base.ends_with("/chat/completions")) return base;
@@ -68,20 +73,36 @@ Result<Reply> Agent::request_completion() {
     request.stall_timeout_seconds = options_.stall_timeout_seconds;
     request.connect_timeout_seconds = options_.connect_timeout_seconds;
 
-    // Reset for every attempt, and only ever touched by the progress callback,
-    // which runs on this thread inside post_sse.
+    // Reset for every attempt, and only ever touched from inside post_sse,
+    // which runs on this thread.
     long long received = 0;
     double last_data_at = 0.0;
-    int silence_notices = 0;   // 30s milestones already reported
+    int silence_notices = 0;    // 30s milestones already reported
     int waiting_reported = -1;  // last whole second published as a status
+    bool thinking = false;      // reasoning has started
+    bool answering = false;     // ...and something other than reasoning has too
+    double thinking_since = -1.0;  // request time when the thinking was noticed
+    bool thought_too_long = false;
+
     request.on_progress = [&](double elapsed, long long bytes) {
+        // The budget is spent only on deliberation with nothing to show for it:
+        // once a word of the answer or the first tool call arrives, the model
+        // is committed and interrupting it would throw that away.
+        if (options_.max_thinking_seconds > 0 && thinking && !answering) {
+            if (thinking_since < 0.0) thinking_since = elapsed;
+            if (elapsed - thinking_since > options_.max_thinking_seconds) {
+                thought_too_long = true;
+                return false;  // abandons the request; run_turn asks again
+            }
+        }
+
         if (bytes > received) {
             if (received == 0)
                 log::debug("first byte after {:.1f}s, {} bytes so far", elapsed, bytes);
             received = bytes;
             last_data_at = elapsed;
             silence_notices = 0;
-            return;  // from here on the stream itself is the status
+            return true;  // from here on the stream itself is the status
         }
 
         const double silent_for = elapsed - last_data_at;
@@ -100,12 +121,13 @@ Result<Reply> Agent::request_completion() {
 
         // Only until the first byte: after that the model is answering, and
         // saying "waiting" over the top of its own words would be a lie.
-        if (received > 0) return;
+        if (received > 0) return true;
         if (const int whole = static_cast<int>(elapsed); whole != waiting_reported) {
             waiting_reported = whole;
             observer_.post({AgentEvent::Kind::Waiting, {},
                             std::format("waiting for the model, {}s", whole)});
         }
+        return true;
     };
 
     int attempts = 0;
@@ -114,11 +136,16 @@ Result<Reply> Agent::request_completion() {
         last_data_at = 0.0;
         silence_notices = 0;
         waiting_reported = -1;
+        thinking = false;
+        answering = false;
+        thinking_since = -1.0;
+        thought_too_long = false;
         StreamParser parser(
             [this](std::string_view delta) {
                 observer_.post({AgentEvent::Kind::AssistantDelta, {}, std::string(delta)});
             },
-            [this](std::string_view delta) {
+            [this, &thinking](std::string_view delta) {
+                thinking = true;
                 observer_.post({AgentEvent::Kind::ReasoningDelta, {}, std::string(delta)});
             });
         Status stream_status;
@@ -127,10 +154,14 @@ Result<Reply> Agent::request_completion() {
         auto response = transport_.post_sse(request, [&](std::string_view payload) {
             if (!stream_status) return;  // already failed; drain the rest quietly
             stream_status = parser.feed(payload);
+            if (parser.answering()) answering = true;
         });
 
         if (!response) {
             const auto& error = response.error();
+            // Asked for by this very function, so it is not a failure of the
+            // endpoint and must not be retried as one.
+            if (thought_too_long) return fail("{}", kThoughtTooLong);
             // A cancelled transfer looks like a transport failure; without this
             // it would be retried, and quitting would never take effect.
             if (error.cancelled || cancelled()) return fail("{}", kCancelled);
@@ -185,6 +216,7 @@ Status Agent::run_turn(std::string user_text) {
     history_.push_back(Message{Role::User, std::move(user_text), {}, {}, {}});
 
     bool finished = false;
+    int interruptions = 0;  // thinking budgets spent in this turn
     const bool unlimited = options_.max_iterations <= 0;
     for (long long iteration = 0; unlimited || iteration < options_.max_iterations; ++iteration) {
         if (cancelled()) {
@@ -193,8 +225,33 @@ Status Agent::run_turn(std::string user_text) {
         }
 
         auto reply = request_completion();
+        if (!reply && reply.error().message == kThoughtTooLong &&
+            interruptions < kMaxThinkingInterruptions) {
+            // The API has no way to end a generation's thinking from here --
+            // only the server can put the closing token in -- so the honest
+            // move is to drop the response and ask again, saying so. What was
+            // thought is lost either way: reasoning never enters the history.
+            ++interruptions;
+            observer_.post(
+                {AgentEvent::Kind::Notice, {},
+                 std::format("thought for over {}s without answering; asking again",
+                             options_.max_thinking_seconds)});
+            history_.push_back(Message{
+                Role::User,
+                std::format("You spent more than {} seconds thinking without answering, and "
+                            "the request was interrupted. Do not deliberate again: take the "
+                            "smallest useful step now -- one read or one edit -- and compile.",
+                            options_.max_thinking_seconds),
+                {},
+                {},
+                {}});
+            continue;
+        }
         if (!reply) {
             observer_.post({AgentEvent::Kind::TurnEnd, {}, {}});
+            if (reply.error().message == kThoughtTooLong)
+                return fail("the model spent every attempt thinking rather than answering; "
+                            "raise --max-thinking-seconds, or drop it and let it think");
             return std::unexpected(reply.error());
         }
 

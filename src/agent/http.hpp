@@ -9,11 +9,12 @@
 
 namespace slop {
 
-// Reports how a request that has not answered yet is doing: `elapsed` is
-// seconds since it was issued, `bytes` the number received so far. Called about
-// once a second on the requesting thread, which makes it the only way to tell a
-// server that is still thinking from one that has quietly died.
-using ProgressCallback = std::function<void(double elapsed, long long bytes)>;
+// Reports how a request in flight is doing: `elapsed` is seconds since it was
+// issued, `bytes` the number received so far. Called about once a second on the
+// requesting thread, which makes it the only way to tell a server that is still
+// thinking from one that has quietly died -- and the only place to change one's
+// mind about a response that is still arriving. Returning false abandons it.
+using ProgressCallback = std::function<bool(double elapsed, long long bytes)>;
 
 struct HttpRequest {
     std::string url;

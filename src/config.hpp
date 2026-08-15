@@ -53,6 +53,13 @@ struct Config {
     // kernel. A machine that is not there fails fast either way.
     int connect_timeout_seconds = 10;
 
+    // Seconds the model may think before saying anything at all. When it runs
+    // out the request is dropped and re-issued with an instruction to act,
+    // because nothing here can end a generation's thinking from the client
+    // side -- only the server can. 0 leaves it to think. Prefer a server-side
+    // budget through --params where the endpoint offers one.
+    int max_thinking_seconds = 0;
+
     // How much editing may accumulate before the shader is compiled anyway.
     // Not a punishment: a model that edits five times and then compiles has
     // written five changes it has never seen the consequences of, and when the
