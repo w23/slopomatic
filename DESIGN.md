@@ -232,9 +232,12 @@ Robustness, deliberately minimal for now:
   the turn's tool calls and results still in place. `StderrObserver` asks on the terminal
   and, when stdin is not a tty (a pipe, a CI job), declines silently so the run fails
   instead of hanging on a question nobody can see. Phase 3 answers it with a dialog.
-- A `max_iterations` stop (32) on the tool-call loop, for the same reason: a model that
-  loops on tool calls must not spin forever in a batch run. Not a designed policy — raise
-  or remove it when the loop grows real controls.
+- A `--max-iterations N` stop (default 256) on the tool-call loop, for the same reason: a
+  model that loops on tool calls must not spin forever in a batch run. It is a runaway
+  stop and nothing more, so the default is far above what an honest hard task needs — a
+  long round is many edit/compile/screenshot iterations, and cutting one short throws away
+  everything it had built up. `0` disables the limit entirely: safe interactively, where
+  the user can cancel, and a way to hang a batch run.
 - No rate-limit handling, no context-length management, no cancellation. Revisit later.
 - If a server ignores `stream: true` and returns one whole JSON body, the reply is parsed
   from that instead. Cheap insurance for the "OpenAI-like" long tail.

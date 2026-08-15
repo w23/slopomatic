@@ -303,6 +303,7 @@ def cli_matrix():
         (["--bogus"], 2, "unknown option"),
         (["--size", "nonsense", path], 2, "bad --size"),
         (["--retries", "-3", path], 2, "bad --retries"),
+        (["--max-iterations", "-1", path], 2, "bad --max-iterations"),
         (["--size"], 2, "needs a value"),
         ([path, path], 2, "unexpected extra argument"),
     ]

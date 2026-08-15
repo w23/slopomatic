@@ -61,6 +61,9 @@ std::string usage(Mode mode) {
         "  --retries N       consecutive failures per request before asking\n"
         "                    whether to keep going (default 5; 0 fails at once).\n"
         "                    Asks on the terminal; in a pipe or CI it just fails.\n"
+        "  --max-iterations N\n"
+        "                    model turns per prompt before giving up (default 256).\n"
+        "                    Only a stop for a runaway model; 0 means no limit.\n"
         "  -v, --verbose     debug logging\n"
         "  -h, --help        this text\n"
         "\n"
@@ -153,6 +156,11 @@ Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
             if (!value) return std::unexpected(value.error());
             if (!parse_int(*value, config.retries) || config.retries < 0)
                 return fail("bad --retries '{}', expected a non-negative integer", *value);
+        } else if (!no_more_options && arg == "--max-iterations") {
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            if (!parse_int(*value, config.max_iterations) || config.max_iterations < 0)
+                return fail("bad --max-iterations '{}', expected a non-negative integer", *value);
         } else if (!no_more_options && arg == "--prompt") {
             auto value = value_for(arg);
             if (!value) return std::unexpected(value.error());

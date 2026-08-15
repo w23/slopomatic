@@ -53,6 +53,12 @@ a terminal (a pipe, a CI job) there is nobody to ask, so the run fails instead o
 re-run the same command to start over, with the shader file holding the last version that
 compiled.
 
+`--max-iterations N` (default 256) caps how many model turns one prompt may take, counting
+every round of tool calls. It exists only to stop a model that loops forever, so the
+default is well above what a genuinely hard request needs; raise it if you hit it, or pass
+`0` to remove the cap — interactively you can always cancel, but a batch run with no cap
+can spin indefinitely.
+
 ## Build dependencies (Ubuntu 24.04)
 
 `headslop` — this is all you need to build and run the headless binary:

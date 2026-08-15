@@ -37,6 +37,7 @@ TEST_CASE("defaults differ per binary") {
     CHECK(headless->config.shader == "shader.glsl");
     CHECK(headless->config.vision);
     CHECK(headless->config.retries == 5);
+    CHECK(headless->config.max_iterations == 256);
 
     auto windowed = parse(Mode::Windowed, {});
     REQUIRE(windowed.has_value());
@@ -81,6 +82,21 @@ TEST_CASE("--retries must be non-negative") {
     CHECK(parsed->config.retries == 0);
     CHECK_FALSE(parse(Mode::Headless, {"--retries", "-3"}).has_value());
     CHECK_FALSE(parse(Mode::Headless, {"--retries", "many"}).has_value());
+}
+
+TEST_CASE("--max-iterations takes a non-negative integer, 0 meaning no limit") {
+    clear_env();
+    auto parsed = parse(Mode::Headless, {"--max-iterations", "1000"});
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->config.max_iterations == 1000);
+
+    auto unlimited = parse(Mode::Windowed, {"--max-iterations", "0"});
+    REQUIRE(unlimited.has_value());
+    CHECK(unlimited->config.max_iterations == 0);
+
+    CHECK_FALSE(parse(Mode::Headless, {"--max-iterations", "-1"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--max-iterations", "lots"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--max-iterations"}).has_value());
 }
 
 TEST_CASE("--font and --font-size are windowed-only") {

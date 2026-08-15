@@ -21,6 +21,7 @@ Result<AgentOptions> options_from(const Config& config) {
     options.model = config.api.model;
     options.vision = config.vision;
     options.max_retries = config.retries;
+    options.max_iterations = config.max_iterations;
     return options;
 }
 

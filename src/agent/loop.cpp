@@ -133,7 +133,8 @@ Status Agent::run_turn(std::string user_text) {
     history_.push_back(Message{Role::User, std::move(user_text), {}, {}, {}});
 
     bool finished = false;
-    for (int iteration = 0; iteration < options_.max_iterations; ++iteration) {
+    const bool unlimited = options_.max_iterations <= 0;
+    for (long long iteration = 0; unlimited || iteration < options_.max_iterations; ++iteration) {
         if (cancelled()) {
             observer_.post({AgentEvent::Kind::TurnEnd, {}, {}});
             return fail("{}", kCancelled);

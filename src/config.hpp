@@ -38,6 +38,11 @@ struct Config {
     // keep going. Resets on every success. 0 fails on the first error.
     int retries = 5;
 
+    // Model turns (one API request plus its tool calls) allowed per prompt
+    // before the turn is abandoned. Only a runaway stop, so it is set high
+    // enough that an honest long task never meets it. 0 means no limit.
+    int max_iterations = 256;
+
     ApiConfig api;
 
     // shader path with the extension replaced by .png

@@ -297,6 +297,27 @@ TEST_CASE("a looping model is stopped by max_iterations") {
     CHECK(transport.requests.size() == 4);
 }
 
+TEST_CASE("max_iterations 0 means no limit, not zero iterations") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+
+    // More rounds than the old fixed cap allowed, then a normal ending.
+    ScriptedTransport transport;
+    for (int i = 0; i < 40; ++i)
+        transport.steps.push_back(Step::stream({call_chunk("c", "read", "{}")}));
+    transport.steps.push_back(Step::stream({text_chunk("done")}));
+
+    auto options = fast_options();
+    options.max_iterations = 0;
+    Agent agent(std::move(options), *store, render, observer, transport);
+
+    CHECK(agent.run_turn("keep going").has_value());
+    CHECK(transport.requests.size() == 41);
+}
+
 TEST_CASE("cancellation ends the turn without another request") {
     TempDir dir;
     auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));

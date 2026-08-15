@@ -19,10 +19,12 @@ struct AgentOptions {
     std::string model;
     bool vision = true;
 
-    // Not a designed policy yet, just a stop so that a model looping on tool
-    // calls cannot spin forever in a batch run. Raise or remove when the loop
-    // grows real controls.
-    int max_iterations = 32;
+    // A stop so that a model looping on tool calls cannot spin forever in a
+    // batch run. The default is deliberately generous: a hard task is a long
+    // sequence of edit/compile/screenshot rounds, and cutting it short throws
+    // away the work done so far. 0 (or less) means no limit at all -- fine
+    // interactively, where the user can cancel, and a way to hang a batch run.
+    int max_iterations = 256;
 
     // Consecutive failures tolerated per request, after which the user is asked
     // whether to keep going (AgentObserver::on_retry_exhausted). The budget is
