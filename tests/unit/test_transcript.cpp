@@ -167,6 +167,36 @@ TEST_CASE("thinking sets a status of its own") {
     CHECK(transcript.status().empty());
 }
 
+TEST_CASE("a wait is a status, not a line, and does not steal the scroll") {
+    Transcript transcript;
+    transcript.add_user("draw a torus");
+    const auto after_user = transcript.revision();
+
+    transcript.render(AgentEvent{AgentEvent::Kind::Waiting, {}, "waiting for the model, 1s", true});
+    transcript.render(AgentEvent{AgentEvent::Kind::Waiting, {}, "waiting for the model, 2s", true});
+
+    CHECK(transcript.entries().size() == 1);  // the user line, and nothing else
+    CHECK(transcript.status() == "waiting for the model, 2s");
+    // Sixty seconds of waiting must not scroll the view sixty times.
+    CHECK(transcript.revision() == after_user);
+
+    // The first token supersedes it: the model is talking now, not pending.
+    transcript.render(delta("here goes"));
+    CHECK(transcript.status().empty());
+}
+
+TEST_CASE("a notice is kept, and is not an error") {
+    Transcript transcript;
+    transcript.render(delta("thinking about it"));
+    transcript.render(
+        AgentEvent{AgentEvent::Kind::Notice, {}, "nothing from the server for 30s", true});
+
+    REQUIRE(transcript.entries().size() == 2);
+    CHECK_FALSE(transcript.entries()[0].streaming);  // the notice closed the line
+    CHECK(transcript.entries()[1].kind == TranscriptEntry::Kind::Notice);
+    CHECK(transcript.entries()[1].ok);
+}
+
 TEST_CASE("tool entries keep the full arguments and result for the verbose view") {
     Transcript transcript;
     transcript.render(AgentEvent{AgentEvent::Kind::ToolCall, "edit",

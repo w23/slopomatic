@@ -9,10 +9,24 @@
 
 namespace slop {
 
+// Reports how a request that has not answered yet is doing: `elapsed` is
+// seconds since it was issued, `bytes` the number received so far. Called about
+// once a second on the requesting thread, which makes it the only way to tell a
+// server that is still thinking from one that has quietly died.
+using ProgressCallback = std::function<void(double elapsed, long long bytes)>;
+
 struct HttpRequest {
     std::string url;
     std::vector<std::string> headers;  // "Name: value"
     std::string body;
+
+    // Seconds of complete silence tolerated before the request is abandoned.
+    // Not a total time limit: a generation that streams for an hour is fine.
+    // 0 waits forever, which is only safe when something can cancel.
+    int stall_timeout_seconds = 300;
+    int connect_timeout_seconds = 10;  // 0 leaves it to the kernel
+
+    ProgressCallback on_progress;  // optional
 };
 
 struct HttpResponse {

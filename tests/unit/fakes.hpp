@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "agent/event.hpp"
@@ -51,6 +52,18 @@ struct ScriptedTransport : HttpTransport {
         bool as_whole_body = false;       // ignore stream:true, answer in one body
         std::string body;
 
+        // Progress ticks replayed before the step is served: {seconds since
+        // the request went out, bytes received so far}. Lets a test sit
+        // silently for two minutes without taking two minutes.
+        std::vector<std::pair<double, long long>> progress;
+
+        // Chained onto any of the constructors below:
+        //   Step::stream({chunk}).stalling({{30.0, 0}, {61.0, 0}})
+        Step& stalling(std::vector<std::pair<double, long long>> ticks) {
+            progress = std::move(ticks);
+            return *this;
+        }
+
         static Step stream(std::vector<std::string> events) {
             Step step;
             step.events = std::move(events);
@@ -79,14 +92,21 @@ struct ScriptedTransport : HttpTransport {
 
     std::vector<Step> steps;
     std::vector<std::string> requests;
+    int stall_timeout_seen = -1;    // what the last request asked the transport for
+    int connect_timeout_seen = -1;
     size_t served = 0;
 
     HttpResult post_sse(const HttpRequest& request, const SseCallback& on_event) override {
         requests.push_back(request.body);
+        stall_timeout_seen = request.stall_timeout_seconds;
+        connect_timeout_seen = request.connect_timeout_seconds;
         if (served >= steps.size())
             return std::unexpected(HttpError{0, "script exhausted", false});
 
         const Step& step = steps[served++];
+        if (request.on_progress)
+            for (const auto& [elapsed, bytes] : step.progress) request.on_progress(elapsed, bytes);
+
         if (step.transport_failure)
             return std::unexpected(HttpError{0, "connection refused", false});
         if (step.status >= 400)
@@ -128,6 +148,13 @@ struct RecordingObserver : AgentObserver {
         for (const auto& event : events)
             if (event.kind == AgentEvent::Kind::AssistantDelta) all += event.text;
         return all;
+    }
+    // Every text published under one kind, in order.
+    std::vector<std::string> texts(AgentEvent::Kind kind) const {
+        std::vector<std::string> found;
+        for (const auto& event : events)
+            if (event.kind == kind) found.push_back(event.text);
+        return found;
     }
 };
 

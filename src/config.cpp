@@ -64,6 +64,15 @@ std::string usage(Mode mode) {
         "  --max-iterations N\n"
         "                    model turns per prompt before giving up (default 256).\n"
         "                    Only a stop for a runaway model; 0 means no limit.\n"
+        "  --stall-timeout SEC\n"
+        "                    give up on a request after SEC seconds without a single\n"
+        "                    byte from the server (default 300; 0 waits forever).\n"
+        "                    A server digesting the prompt -- a screenshot above all\n"
+        "                    -- says nothing until the first token, so this is\n"
+        "                    minutes rather than seconds. Silence is reported every\n"
+        "                    30s while it lasts.\n"
+        "  --connect-timeout SEC\n"
+        "                    seconds to establish the connection (default 10; 0 waits)\n"
         "  -v, --verbose     debug logging\n"
         "  -h, --help        this text\n"
         "\n"
@@ -161,6 +170,18 @@ Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
             if (!value) return std::unexpected(value.error());
             if (!parse_int(*value, config.max_iterations) || config.max_iterations < 0)
                 return fail("bad --max-iterations '{}', expected a non-negative integer", *value);
+        } else if (!no_more_options && arg == "--stall-timeout") {
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            if (!parse_int(*value, config.stall_timeout_seconds) ||
+                config.stall_timeout_seconds < 0)
+                return fail("bad --stall-timeout '{}', expected a non-negative integer", *value);
+        } else if (!no_more_options && arg == "--connect-timeout") {
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            if (!parse_int(*value, config.connect_timeout_seconds) ||
+                config.connect_timeout_seconds < 0)
+                return fail("bad --connect-timeout '{}', expected a non-negative integer", *value);
         } else if (!no_more_options && arg == "--prompt") {
             auto value = value_for(arg);
             if (!value) return std::unexpected(value.error());

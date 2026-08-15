@@ -45,6 +45,15 @@ Screenshots are sent as downscaled PNGs and assume the model has vision. Pass
 Transport failures, 408, 429 and 5xx are retried every 5 s; other 4xx (a bad key, a
 malformed request) fail immediately, because no amount of retrying fixes them.
 
+A request is *never* cut short for taking long: there is no total time limit, only
+`--stall-timeout SEC` (default 300), the run of complete silence after which the
+connection is presumed dead. It has to be generous, because a server that is reading the
+prompt — a screenshot above all — sends nothing at all until the first token. While that
+silence lasts, the overlay shows how long it has been waiting, and both it and stderr get
+a note every 30 s; `-v` also logs when the first byte finally arrives. `0` means wait
+forever, which only makes sense when you can cancel. `--connect-timeout SEC` (default 10)
+covers getting the connection up in the first place.
+
 `--retries N` (default 5) is the number of consecutive failures tolerated *per request*,
 and it resets after every success, so a long turn survives isolated hiccups. When the
 budget runs out you are asked whether to keep going. Answering yes resumes the same
@@ -112,7 +121,7 @@ the agent tests use a fake transport in-process, and the integration tests run a
 OpenAI-compatible endpoint on an ephemeral local port. Every test carries its own timeout,
 so a hang fails the suite rather than blocking it.
 
-- **Unit** (81 cases) — shader store, config and env precedence, base64, image downscale,
+- **Unit** (90 cases) — shader store, config and env precedence, base64, image downscale,
   the font search, the chat wire format and stream parser, tool dispatch, the transcript
   model, and the whole agent turn loop against a scripted fake transport.
 - **Integration** (17 cases, plus 3 windowed) — rendering and PNG orientation, compiler

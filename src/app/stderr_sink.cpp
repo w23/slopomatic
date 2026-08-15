@@ -96,6 +96,18 @@ void StderrSink::render(const AgentEvent& event) {
                         event.text);
             return;
 
+        case AgentEvent::Kind::Waiting:
+            // Once a second, and superseded by the next one: a status belongs
+            // on a screen that can overwrite it, not in a log that cannot. The
+            // 30s notices are what a terminal gets instead.
+            return;
+
+        case AgentEvent::Kind::Notice:
+            end_line();
+            reasoning_ = false;
+            log::warn("{}", event.text);
+            return;
+
         case AgentEvent::Kind::Error:
             end_line();
             reasoning_ = false;

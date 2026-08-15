@@ -32,6 +32,11 @@ struct AgentOptions {
     // isolated hiccups. 0 means fail on the first error.
     int max_retries = 5;
     int retry_delay_seconds = 5;
+
+    // Handed straight to the transport. See Config for why the silence budget
+    // is measured in minutes.
+    int stall_timeout_seconds = 300;
+    int connect_timeout_seconds = 10;
 };
 
 // Runs on the agent thread. Never touches GL: everything goes through

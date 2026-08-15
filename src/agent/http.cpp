@@ -2,6 +2,7 @@
 
 #include <curl/curl.h>
 
+#include <chrono>
 #include <string_view>
 
 namespace slop {
@@ -76,12 +77,29 @@ size_t write_callback(char* data, size_t size, size_t count, void* user) {
     return total;
 }
 
+// libcurl's own clock is not available before the transfer ends, so the
+// elapsed time handed to the caller is measured here.
+struct ProgressState {
+    const CancelToken* cancel = nullptr;
+    const ProgressCallback* on_progress = nullptr;
+    std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+};
+
 // Called by libcurl at least once a second for the life of the transfer, which
-// makes it the only place that can interrupt a response that is still flowing.
+// makes it the only place that can interrupt a response that is still flowing,
+// and the only place that sees a request that has not answered yet at all.
 // Any non-zero return aborts with CURLE_ABORTED_BY_CALLBACK.
-int progress_callback(void* user, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
-    const auto* cancel = static_cast<const CancelToken*>(user);
-    return (cancel != nullptr && cancel->cancelled()) ? 1 : 0;
+int progress_callback(void* user, curl_off_t, curl_off_t received, curl_off_t, curl_off_t) {
+    auto* state = static_cast<ProgressState*>(user);
+    if (state == nullptr) return 0;
+    if (state->cancel != nullptr && state->cancel->cancelled()) return 1;
+
+    if (state->on_progress != nullptr && *state->on_progress) {
+        const std::chrono::duration<double> elapsed =
+            std::chrono::steady_clock::now() - state->started;
+        (*state->on_progress)(elapsed.count(), static_cast<long long>(received));
+    }
+    return 0;
 }
 
 }  // namespace
@@ -106,7 +124,13 @@ HttpResult CurlTransport::post_sse(const HttpRequest& request, const SseCallback
     curl_slist* headers = nullptr;
     for (const auto& header : request.headers) headers = curl_slist_append(headers, header.c_str());
 
+    // curl_easy_strerror only names the category ("Timeout was reached"); the
+    // error buffer says which timeout and after how long, which is the part
+    // worth putting in front of a user.
+    char detail[CURL_ERROR_SIZE] = {};
+
     curl_easy_reset(curl);
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, detail);
     curl_easy_setopt(curl, CURLOPT_URL, request.url.c_str());
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, request.body.c_str());
@@ -116,14 +140,21 @@ HttpResult CurlTransport::post_sse(const HttpRequest& request, const SseCallback
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-    // No total timeout: a long generation is normal. What must not happen is a
-    // silent stall, so give up after 10s without a single byte.
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 10L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT,
+                     static_cast<long>(request.connect_timeout_seconds));
+    // No total timeout: a long generation is normal, and so is a long silence
+    // before it -- the server is reading the prompt. What must not happen is
+    // waiting on a connection that will never speak again, which is what the
+    // low-speed limit catches. Zero means the caller would rather wait forever.
+    if (request.stall_timeout_seconds > 0) {
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME,
+                         static_cast<long>(request.stall_timeout_seconds));
+    }
+    ProgressState progress{cancel_, &request.on_progress, std::chrono::steady_clock::now()};
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress_callback);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, cancel_);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &progress);
 
     const CURLcode code = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);
@@ -132,7 +163,8 @@ HttpResult CurlTransport::post_sse(const HttpRequest& request, const SseCallback
     if (code == CURLE_ABORTED_BY_CALLBACK)
         return std::unexpected(HttpError{0, "cancelled", true});
     if (code != CURLE_OK)
-        return std::unexpected(HttpError{0, curl_easy_strerror(code), false});
+        return std::unexpected(
+            HttpError{0, detail[0] != '\0' ? detail : curl_easy_strerror(code), false});
 
     sink.finish();
 

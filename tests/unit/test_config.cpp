@@ -99,6 +99,29 @@ TEST_CASE("--max-iterations takes a non-negative integer, 0 meaning no limit") {
     CHECK_FALSE(parse(Mode::Headless, {"--max-iterations"}).has_value());
 }
 
+TEST_CASE("--stall-timeout and --connect-timeout take non-negative seconds") {
+    clear_env();
+    auto bare = parse(Mode::Headless, {});
+    REQUIRE(bare.has_value());
+    CHECK(bare->config.stall_timeout_seconds == 300);
+    CHECK(bare->config.connect_timeout_seconds == 10);
+
+    auto parsed = parse(Mode::Windowed, {"--stall-timeout", "900", "--connect-timeout", "2"});
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->config.stall_timeout_seconds == 900);
+    CHECK(parsed->config.connect_timeout_seconds == 2);
+
+    // 0 is meaningful: wait forever rather than "fail at once".
+    auto forever = parse(Mode::Headless, {"--stall-timeout", "0"});
+    REQUIRE(forever.has_value());
+    CHECK(forever->config.stall_timeout_seconds == 0);
+
+    CHECK_FALSE(parse(Mode::Headless, {"--stall-timeout", "-1"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--stall-timeout", "soon"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--stall-timeout"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--connect-timeout", "-1"}).has_value());
+}
+
 TEST_CASE("--font and --font-size are windowed-only") {
     clear_env();
 

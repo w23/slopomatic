@@ -190,6 +190,72 @@ TEST_CASE("vision off withholds the screenshot tool from the request") {
     for (const auto& tool : tools) CHECK(tool["function"]["name"] != "screenshot");
 }
 
+TEST_CASE("the request carries the configured timeouts") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    ScriptedTransport transport{{Step::stream({text_chunk("ok")})}};
+
+    auto options = fast_options();
+    options.stall_timeout_seconds = 600;
+    options.connect_timeout_seconds = 3;
+    Agent agent(std::move(options), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("hi").has_value());
+
+    CHECK(transport.stall_timeout_seen == 600);
+    CHECK(transport.connect_timeout_seen == 3);
+}
+
+TEST_CASE("a server that says nothing is reported, not silently waited on") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+
+    // Silent for 75 seconds -- an ordinary wait while a screenshot is digested
+    // -- and only then does the first token arrive.
+    ScriptedTransport transport{{Step::stream({text_chunk("finally")})
+                                     .stalling({{1.0, 0}, {2.0, 0}, {31.0, 0}, {61.0, 0}, {75.0, 0}})}};
+
+    Agent agent(fast_options(), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("hi").has_value());
+
+    // A status per whole second waited, and a notice per 30s milestone.
+    CHECK(observer.count(AgentEvent::Kind::Waiting) == 5);
+    const auto notices = observer.texts(AgentEvent::Kind::Notice);
+    REQUIRE(notices.size() == 2);
+    CHECK(notices[0].find("for 30s") != std::string::npos);
+    CHECK(notices[0].find("300s") != std::string::npos);  // says when it gives up
+    CHECK(notices[1].find("for 60s") != std::string::npos);
+    CHECK(observer.count(AgentEvent::Kind::Error) == 0);  // silence is not a failure
+}
+
+TEST_CASE("once bytes arrive the wait is over, but a stall mid-stream still counts") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+
+    ScriptedTransport transport{
+        {Step::stream({text_chunk("slow")}).stalling({{1.0, 0}, {2.0, 120}, {40.0, 120}})}};
+
+    auto options = fast_options();
+    options.stall_timeout_seconds = 0;  // no deadline to mention
+    Agent agent(std::move(options), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("hi").has_value());
+
+    CHECK(observer.count(AgentEvent::Kind::Waiting) == 1);  // only before the first byte
+    const auto notices = observer.texts(AgentEvent::Kind::Notice);
+    REQUIRE(notices.size() == 1);
+    CHECK(notices[0].find("for 30s") != std::string::npos);
+    CHECK(notices[0].find("giving up") == std::string::npos);
+    CHECK(transport.stall_timeout_seen == 0);
+}
+
 TEST_CASE("a 4xx fails immediately; retrying a bad request can never help") {
     TempDir dir;
     auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));

@@ -69,6 +69,22 @@ void Transcript::render(const AgentEvent& event) {
             status_.clear();
             break;
 
+        case AgentEvent::Kind::Waiting:
+            // A status and nothing more: it replaces itself every second, so
+            // keeping it out of the entries is what stops the log from being
+            // one line of "waiting" per second. Deliberately does not touch()
+            // either -- the view redraws every frame anyway, and bumping the
+            // revision here would drag the scroll back to the bottom while the
+            // user is reading something further up.
+            status_ = event.text;
+            return;
+
+        case AgentEvent::Kind::Notice:
+            close_lines();
+            entries_.push_back(
+                TranscriptEntry{TranscriptEntry::Kind::Notice, {}, event.text, {}, true, false});
+            break;
+
         case AgentEvent::Kind::Error:
             close_lines();
             entries_.push_back(

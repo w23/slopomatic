@@ -38,6 +38,15 @@ struct Config {
     // keep going. Resets on every success. 0 fails on the first error.
     int retries = 5;
 
+    // Seconds without a single byte from the server before the request is
+    // abandoned. Silence is normal, not a symptom: a server processing the
+    // prompt -- above all a screenshot -- sends nothing at all until the first
+    // token, and that can take minutes. 0 waits forever.
+    int stall_timeout_seconds = 300;
+    // Seconds to establish the connection. 0 leaves it to the resolver and the
+    // kernel. A machine that is not there fails fast either way.
+    int connect_timeout_seconds = 10;
+
     // Model turns (one API request plus its tool calls) allowed per prompt
     // before the turn is abandoned. Only a runaway stop, so it is set high
     // enough that an honest long task never meets it. 0 means no limit.

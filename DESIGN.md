@@ -219,7 +219,20 @@ phase-3 overlay does not require a rewrite.
 
 Robustness, deliberately minimal for now:
 
-- 10 s no-data timeout (curl low-speed limit), then treat as failure.
+- No total request timeout, ever: a long generation is normal work. The only deadline is
+  `--stall-timeout SEC` (default 300, curl's low-speed limit), the silence after which the
+  connection is presumed dead. It is minutes rather than seconds because **silence is not
+  a symptom**: a server processing the prompt — a screenshot most of all — emits nothing
+  until the first token, and the original 10 s made every vision round trip fail and
+  retry, which only made the next attempt slower. `0` disables the deadline; it is safe
+  only where something can cancel. `--connect-timeout SEC` (default 10) is separate.
+- Waiting is made visible rather than left to look like a hang. The transport reports
+  progress about once a second (`HttpRequest::on_progress`, driven by curl's xferinfo
+  callback — the same one that serves cancellation), and the agent turns that into a
+  `Waiting` event each second until the first byte, plus a `Notice` every 30 s of silence.
+  `Waiting` is a status that replaces itself: the overlay shows it on the status line and
+  stderr drops it, because a log cannot overwrite its own last line. The notices are what
+  a terminal sees. `-v` additionally logs the time to first byte.
 - Retry with a 5 s fixed delay on transport failures, 408, 429 and 5xx. **Deviation from
   "retry forever on any error":** other 4xx fail immediately. Retrying a bad API key or a
   malformed request can never succeed, and doing it forever would hang `headslop` in CI

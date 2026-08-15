@@ -55,6 +55,12 @@ void draw_entry(const TranscriptEntry& entry, bool verbose) {
             if (verbose) draw_detail(entry.detail);
             break;
 
+        case TranscriptEntry::Kind::Notice:
+            ImGui::PushStyleColor(ImGuiCol_Text, kHintColour);
+            ImGui::TextWrapped("  - %s", entry.text.c_str());
+            ImGui::PopStyleColor();
+            break;
+
         case TranscriptEntry::Kind::Error:
             ImGui::PushStyleColor(ImGuiCol_Text, kFailColour);
             ImGui::TextWrapped("  ! %s", entry.text.c_str());

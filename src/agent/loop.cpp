@@ -28,6 +28,10 @@ constexpr const char* kSystemPrompt =
     "\n"
     "Do not explain at length. A sentence or two about what you changed is enough.";
 
+// How often to say that the server has still not made a sound. Often enough
+// that a stuck run is obvious, rarely enough that a slow one is not spammed.
+constexpr int kSilenceNoticeSeconds = 30;
+
 std::string join_endpoint(std::string base) {
     while (!base.empty() && base.back() == '/') base.pop_back();
     if (base.ends_with("/chat/completions")) return base;
@@ -59,9 +63,55 @@ Result<Reply> Agent::request_completion() {
     request.headers.push_back("Accept: text/event-stream");
     if (!options_.api_key.empty())
         request.headers.push_back("Authorization: Bearer " + options_.api_key);
+    request.stall_timeout_seconds = options_.stall_timeout_seconds;
+    request.connect_timeout_seconds = options_.connect_timeout_seconds;
+
+    // Reset for every attempt, and only ever touched by the progress callback,
+    // which runs on this thread inside post_sse.
+    long long received = 0;
+    double last_data_at = 0.0;
+    int silence_notices = 0;   // 30s milestones already reported
+    int waiting_reported = -1;  // last whole second published as a status
+    request.on_progress = [&](double elapsed, long long bytes) {
+        if (bytes > received) {
+            if (received == 0)
+                log::debug("first byte after {:.1f}s, {} bytes so far", elapsed, bytes);
+            received = bytes;
+            last_data_at = elapsed;
+            silence_notices = 0;
+            return;  // from here on the stream itself is the status
+        }
+
+        const double silent_for = elapsed - last_data_at;
+        if (const int milestone = static_cast<int>(silent_for) / kSilenceNoticeSeconds;
+            milestone > silence_notices) {
+            silence_notices = milestone;
+            observer_.post(
+                {AgentEvent::Kind::Notice, {},
+                 options_.stall_timeout_seconds > 0
+                     ? std::format("nothing from the server for {}s (giving up at {}s)",
+                                   milestone * kSilenceNoticeSeconds,
+                                   options_.stall_timeout_seconds)
+                     : std::format("nothing from the server for {}s",
+                                   milestone * kSilenceNoticeSeconds)});
+        }
+
+        // Only until the first byte: after that the model is answering, and
+        // saying "waiting" over the top of its own words would be a lie.
+        if (received > 0) return;
+        if (const int whole = static_cast<int>(elapsed); whole != waiting_reported) {
+            waiting_reported = whole;
+            observer_.post({AgentEvent::Kind::Waiting, {},
+                            std::format("waiting for the model, {}s", whole)});
+        }
+    };
 
     int attempts = 0;
     for (;;) {
+        received = 0;
+        last_data_at = 0.0;
+        silence_notices = 0;
+        waiting_reported = -1;
         StreamParser parser(
             [this](std::string_view delta) {
                 observer_.post({AgentEvent::Kind::AssistantDelta, {}, std::string(delta)});

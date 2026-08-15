@@ -22,6 +22,8 @@ Result<AgentOptions> options_from(const Config& config) {
     options.vision = config.vision;
     options.max_retries = config.retries;
     options.max_iterations = config.max_iterations;
+    options.stall_timeout_seconds = config.stall_timeout_seconds;
+    options.connect_timeout_seconds = config.connect_timeout_seconds;
     return options;
 }
 

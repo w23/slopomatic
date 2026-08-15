@@ -14,7 +14,7 @@ namespace slop {
 //
 // Lives on the render thread, fed by Session::pump.
 struct TranscriptEntry {
-    enum class Kind { User, Assistant, Reasoning, Tool, Error };
+    enum class Kind { User, Assistant, Reasoning, Tool, Notice, Error };
 
     Kind kind = Kind::User;
     std::string name;  // tool name, for Kind::Tool

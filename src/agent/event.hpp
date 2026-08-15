@@ -15,6 +15,9 @@ struct AgentEvent {
         ReasoningDelta,   // streamed thinking, when the model emits any
         ToolCall,         // name + full arguments in text
         ToolResult,       // name + full result in text, ok set
+        Waiting,          // transient "still nothing back yet, 42s"; replaces the
+                          // previous one rather than accumulating
+        Notice,           // something worth saying that is not a failure; text
         Error,            // text
         TurnEnd,
     };
