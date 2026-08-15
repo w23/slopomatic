@@ -314,9 +314,24 @@ in the turn it was taken and stripped from the retained history afterwards.
 
 ### System prompt
 
-Short. States: this is a live shader-coding tool; edit the single GLSL fragment shader to
-serve user requests; use the provided tools; keep the boilerplate intact; report back
-briefly, do not narrate at length.
+Short, and **assembled rather than fixed**: two of its sentences are only true in some
+configurations, and a prompt describing tools the model has not been given is worse than
+one that says less. The screenshot step is omitted under `--no-vision`, and the sentence
+about the edit budget when both halves of it are `0`.
+
+It states: you are a professional livecoder, working on one GLSL fragment shader through
+the tools, on a screen that is live -- the intermediate stages are the performance, not a
+draft to hide. Then one hard rule, as a numbered loop: read, make **one** change, compile,
+fix what failed before doing anything else, look at the result if it was meant to be
+visible. Never batch unrelated changes. Then the invariants the file cannot lose
+(`#version`, the two uniforms, the output, no vertex shader), and how to answer: in the
+user's own language, a sentence or two.
+
+The loop is spelled out as steps rather than described as a principle because that is what
+weaker models actually follow. What the prompt deliberately does not carry: performance
+advice, demoscene idioms, or any aesthetic opinion. Nothing there would survive contact
+with a specific request, and the one invariant worth having -- broken code never reaches
+the screen -- is enforced by the compile-and-swap, not by asking.
 
 ### Tools
 

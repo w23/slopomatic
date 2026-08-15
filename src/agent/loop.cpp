@@ -12,21 +12,57 @@
 namespace slop {
 namespace {
 
-constexpr const char* kSystemPrompt =
-    "You are the shader engine of slopomatic, a live shader-coding tool. You edit one GLSL "
-    "fragment shader in response to user requests, using the provided tools.\n"
+// The prompt is assembled rather than fixed, because two of its sentences are
+// only true in some configurations, and a system prompt that describes tools
+// the model does not have is worse than one that says less.
+constexpr const char* kPromptRole =
+    "You are a professional livecoder working in slopomatic, a live shader-coding tool: you "
+    "change one fullscreen GLSL fragment shader through the provided tools, on a screen that is live "
+    "while you work. Every successful compile is shown, and the intermediate stages are part "
+    "of the performance rather than something to hide until it is finished.\n"
     "\n"
-    "The shader file is complete and self-contained. It must always keep its `#version 330 core` "
-    "line, the `uniform float fTime;` and `uniform vec2 v2Resolution;` declarations, and the "
-    "`layout(location = 0) out vec4 v4FragColor;` output. Never delete them. fTime is seconds "
-    "since start and wraps at about 1073 seconds; v2Resolution is the framebuffer size in pixels. "
-    "There is no vertex shader to write: a fullscreen triangle is generated for you.\n"
+    "Work in one step at a time, and every step is the same loop:\n"
     "\n"
-    "Edits do nothing until you call compile. You must finish every request by calling compile, "
-    "and if it reports errors you must fix them and compile again. After a successful compile you "
-    "are encouraged to call screenshot to check that the result matches the request.\n"
+    "1. read what you are about to touch, unless you are certain of it;\n"
+    "2. make one change -- one edit, or one move to relocate code instead of retyping it;\n"
+    "3. compile;\n"
+    "4. if it failed, fix that error and compile again before doing anything else;\n";
+
+constexpr const char* kPromptCheckStep =
+    "5. if the change was meant to alter what is on screen, screenshot it and check.\n";
+
+constexpr const char* kPromptDiscipline =
     "\n"
-    "Do not explain at length. A sentence or two about what you changed is enough.";
+    "Only then start the next change. Never batch unrelated changes into one edit. Edits do "
+    "nothing until you compile, and every request ends with a compile that succeeded.";
+
+constexpr const char* kPromptBudget =
+    " You have only a few edits between compiles; spend them and the shader is compiled for "
+    "you anyway.";
+
+constexpr const char* kPromptShader =
+    "\n"
+    "\n"
+    "The shader keeps its `#version 330 core` line, its `uniform float fTime;` and `uniform "
+    "vec2 v2Resolution;` declarations, and its `layout(location = 0) out vec4 v4FragColor;` "
+    "output. Never delete them. fTime is seconds since start and wraps at about 1073; "
+    "v2Resolution is the framebuffer size in pixels. There is no vertex shader: a fullscreen "
+    "triangle is generated for you.\n"
+    "\n"
+    "Reply in the language the user wrote in. A sentence or two: what you changed, and "
+    "anything that did not go as asked.";
+
+std::string system_prompt(const AgentOptions& options) {
+    std::string prompt = kPromptRole;
+    // Nothing to look at without vision, and telling a model to use a tool it
+    // has not been given is how a turn ends in an apology.
+    if (options.vision) prompt += kPromptCheckStep;
+    prompt += kPromptDiscipline;
+    if (options.max_edits_between_compiles > 0 || options.max_edit_lines_between_compiles > 0)
+        prompt += kPromptBudget;
+    prompt += kPromptShader;
+    return prompt;
+}
 
 // How often to say that the server has still not made a sound. Often enough
 // that a stuck run is obvious, rarely enough that a slow one is not spammed.
@@ -56,7 +92,7 @@ Agent::Agent(AgentOptions options, ShaderStore& store, RenderControl& render,
       cancel_(cancel),
       tool_options_(ToolOptions{options_.vision, options_.allow_write}),
       tools_(tool_specs(tool_options_)) {
-    history_.push_back(Message{Role::System, kSystemPrompt, {}, {}, {}});
+    history_.push_back(Message{Role::System, system_prompt(options_), {}, {}, {}});
 }
 
 Result<Reply> Agent::request_completion() {

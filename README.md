@@ -177,7 +177,7 @@ the agent tests use a fake transport in-process, and the integration tests run a
 OpenAI-compatible endpoint on an ephemeral local port. Every test carries its own timeout,
 so a hang fails the suite rather than blocking it.
 
-- **Unit** (111 cases) — shader store, config and env precedence, base64, image downscale,
+- **Unit** (112 cases) — shader store, config and env precedence, base64, image downscale,
   the font search, the chat wire format and stream parser, tool dispatch, the transcript
   model, and the whole agent turn loop against a scripted fake transport.
 - **Integration** (21 cases, plus 3 windowed) — rendering and PNG orientation, compiler

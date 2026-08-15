@@ -78,6 +78,44 @@ TEST_CASE("a plain answer with no tool calls ends the turn") {
     CHECK(messages[1]["content"] == "hello");
 }
 
+TEST_CASE("the system prompt describes the run it is actually in") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+    REQUIRE(store.has_value());
+
+    auto prompt_for = [&](const AgentOptions& options) {
+        FakeRender render{&*store};
+        RecordingObserver observer;
+        ScriptedTransport transport;
+        Agent agent(options, *store, render, observer, transport);
+        REQUIRE_FALSE(agent.history().empty());
+        CHECK(agent.history()[0].role == Role::System);
+        return agent.history()[0].text;
+    };
+
+    const std::string ordinary = prompt_for(fast_options());
+    CHECK(ordinary.find("screenshot it and check") != std::string::npos);
+    CHECK(ordinary.find("few edits between compiles") != std::string::npos);
+    // The invariants a shader stops working without.
+    CHECK(ordinary.find("#version 330 core") != std::string::npos);
+    CHECK(ordinary.find("v4FragColor") != std::string::npos);
+
+    SUBCASE("no vision, no instruction to look") {
+        auto options = fast_options();
+        options.vision = false;
+        CHECK(prompt_for(options).find("screenshot") == std::string::npos);
+    }
+
+    SUBCASE("no budget, no claim that there is one") {
+        auto options = fast_options();
+        options.max_edits_between_compiles = 0;
+        options.max_edit_lines_between_compiles = 0;
+        const std::string prompt = prompt_for(options);
+        CHECK(prompt.find("compiled for you") == std::string::npos);
+        CHECK(prompt.find("one step at a time") != std::string::npos);  // the rest stands
+    }
+}
+
 TEST_CASE("tool calls are dispatched and their results fed back") {
     TempDir dir;
     auto store = ShaderStore::load(dir.file("s.glsl", "colour = RED;\n"));
