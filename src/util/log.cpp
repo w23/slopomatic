@@ -2,6 +2,9 @@
 
 #include <cstdio>
 #include <mutex>
+#include <string>
+
+#include "util/ansi.hpp"
 
 namespace slop::log {
 namespace {
@@ -19,6 +22,22 @@ const char* tag(Level level) {
     return "???";
 }
 
+// The gutter carries the level's colour, so a wall of log is scannable by its
+// left edge alone. Only warnings and errors colour the message as well: an info
+// line is the normal case and does not need to shout, and a debug line is meant
+// to recede.
+ansi::Style gutter_style(Level level) {
+    switch (level) {
+        case Level::Debug: return ansi::Style::Dim;
+        case Level::Info:  return ansi::Style::Grey;
+        case Level::Warn:  return ansi::Style::Yellow;
+        case Level::Error: return ansi::Style::Red;
+    }
+    return ansi::Style::Grey;
+}
+
+bool colours_the_message(Level level) { return level != Level::Info; }
+
 }  // namespace
 
 void set_min_level(Level level) {
@@ -29,7 +48,12 @@ void set_min_level(Level level) {
 void write(Level level, std::string_view text) {
     std::lock_guard lock(g_mutex);
     if (level < g_min_level) return;
-    std::fprintf(stderr, "[%s] %.*s\n", tag(level), static_cast<int>(text.size()), text.data());
+
+    const std::string line =
+        ansi::paint(gutter_style(level), std::string("[") + tag(level) + "]") + " " +
+        (colours_the_message(level) ? ansi::paint(gutter_style(level), text) : std::string(text)) +
+        "\n";
+    std::fwrite(line.data(), 1, line.size(), stderr);
     std::fflush(stderr);
 }
 

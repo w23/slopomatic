@@ -127,7 +127,10 @@ std::string usage(Mode mode) {
                    "                    program stops. SLOPOMATIC_FONT sets the same thing.\n"
                    "                    Default: a system font, else the built-in ASCII one.\n"
                    "  --font-size N     overlay font size in points (default 16), multiplied by\n"
-                   "                    the display scale\n");
+                   "                    the display scale\n"
+                   "  --overlay-alpha A opacity of the chat panel's background, 0..1\n"
+                   "                    (default 0.28). The text stays fully opaque; this is\n"
+                   "                    only how much of the shader shows through behind it.\n");
 }
 
 Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
@@ -200,6 +203,14 @@ Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
             if (!parse_float(*value, config.font_size) ||
                 !(config.font_size > 0.0f && config.font_size <= 256.0f))
                 return fail("bad --font-size '{}', expected a number in (0, 256]", *value);
+        } else if (!no_more_options && arg == "--overlay-alpha") {
+            if (mode != Mode::Windowed)
+                return fail("--overlay-alpha is only available in slopomatic");
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            if (!parse_float(*value, config.overlay_alpha) ||
+                !(config.overlay_alpha >= 0.0f && config.overlay_alpha <= 1.0f))
+                return fail("bad --overlay-alpha '{}', expected a number in [0, 1]", *value);
         } else if (!no_more_options && arg == "--retries") {
             auto value = value_for(arg);
             if (!value) return std::unexpected(value.error());

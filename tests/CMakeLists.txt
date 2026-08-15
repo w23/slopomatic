@@ -31,7 +31,8 @@ add_executable(slop_tests
   unit/test_chat.cpp
   unit/test_tools.cpp
   unit/test_agent.cpp
-  unit/test_transcript.cpp)
+  unit/test_transcript.cpp
+  unit/test_edit_diff.cpp)
 target_link_libraries(slop_tests PRIVATE
   slop_app slop_agent doctest::doctest nlohmann_json::nlohmann_json)
 

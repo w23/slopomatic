@@ -59,6 +59,7 @@ target_include_directories(stb SYSTEM INTERFACE third_party/stb)
 # --------------------------------------------------------------------- util
 
 add_library(slop_util STATIC
+  src/util/ansi.cpp
   src/util/log.cpp
   src/util/font.cpp
   src/util/image.cpp
@@ -123,9 +124,11 @@ add_library(slop_app STATIC
   src/app/session.cpp
   src/app/agent_runner.cpp
   src/app/stderr_sink.cpp
+  src/app/edit_diff.cpp
   src/app/transcript.cpp
   src/config.cpp)
-target_link_libraries(slop_app PUBLIC slop_render slop_shader slop_agent)
+target_link_libraries(slop_app PUBLIC slop_render slop_shader slop_agent
+                               PRIVATE nlohmann_json::nlohmann_json)
 
 # ------------------------------------------------------------------ headslop
 

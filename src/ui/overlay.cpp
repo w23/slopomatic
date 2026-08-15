@@ -183,6 +183,10 @@ Status Overlay::init(void* sdl_window, void* gl_context, const FontOptions& font
     return {};
 }
 
+void Overlay::set_background_alpha(float alpha) {
+    background_alpha_ = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
+}
+
 void Overlay::on_event(const void* sdl_event) {
     if (!ready_) return;
     ImGui_ImplSDL3_ProcessEvent(static_cast<const SDL_Event*>(sdl_event));
@@ -206,8 +210,9 @@ std::string Overlay::draw(const Transcript& transcript, bool busy, int width, in
         const auto size = ImVec2(static_cast<float>(width), static_cast<float>(height));
         ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
         ImGui::SetNextWindowSize(size);
-        // Half-transparent: the shader stays visible through the chat.
-        ImGui::SetNextWindowBgAlpha(0.55f);
+        // Mostly transparent: this is a shader tool, and the shader is what the
+        // panel is covering. --overlay-alpha moves it either way.
+        ImGui::SetNextWindowBgAlpha(background_alpha_);
 
         constexpr ImGuiWindowFlags flags =
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |

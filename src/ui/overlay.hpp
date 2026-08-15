@@ -18,7 +18,7 @@ struct FontOptions {
     float size = 16.0f;  // points, before the display scale
 };
 
-// The chat overlay: a half-transparent panel drawn on top of the running
+// The chat overlay: a mostly transparent panel drawn on top of the running
 // shader. Everything here is render-thread only, which is exactly why the agent
 // publishes events instead of calling in.
 //
@@ -42,6 +42,12 @@ public:
     void toggle() { visible_ = !visible_; }
     bool visible() const { return visible_; }
 
+    // How opaque the panel's background is (--overlay-alpha). Only the
+    // background: the text is drawn at full opacity whatever this says, because
+    // a half-faded transcript is unreadable over a moving shader. Clamped to
+    // [0, 1].
+    void set_background_alpha(float alpha);
+
     // Verbose shows the whole transcript: the model's thinking, the full tool
     // arguments and the full tool results.
     void toggle_verbose() { verbose_ = !verbose_; }
@@ -56,6 +62,7 @@ private:
     bool visible_ = true;
     bool verbose_ = false;
     bool focus_input_ = true;
+    float background_alpha_ = 0.28f;
     uint64_t last_revision_ = 0;
     std::string input_;
 };

@@ -40,6 +40,12 @@ struct Config {
     // Reference size in points, multiplied by the display scale at load time.
     float font_size = 16.0f;
 
+    // Opacity of the chat panel's background, windowed only. The point of the
+    // overlay is to read the chat *and* watch the shader; the panel used to be
+    // opaque enough that the shader behind it was guesswork. 0 leaves only the
+    // text floating over the render, 1 hides the shader completely.
+    float overlay_alpha = 0.28f;
+
     // Consecutive failures tolerated per API request before asking whether to
     // keep going. Resets on every success. 0 fails on the first error.
     int retries = 5;

@@ -408,6 +408,28 @@ no id of its own.
 
 Everything to stderr for now, including streamed model output in headless mode.
 
+Colour is a presentation layer over that and nothing more (`util/ansi.hpp`). One global
+switch, set once in `main()` before anything can log, and every code is the empty string
+while it is off — so call sites concatenate unconditionally, and a redirected log is the
+same plain bytes it has always been, escape-free. The switch is on when stderr is a tty,
+`TERM` is not `dumb` and `NO_COLOR` is unset; `FORCE_COLOR`/`CLICOLOR_FORCE` replaces the
+tty test for the `2> >(less -R)` case. The default is *off*, which is what unit tests and
+any other library user get without arranging anything.
+
+Roles, not decoration: the `[lvl]` gutter carries the level, thinking is dimmed, tool
+names are cyan, results green or red, and a failed result's body is red — that body is
+usually the GLSL compiler, and it is the thing worth reading. The model's answer keeps the
+terminal's own colour, because it is the one stream here that is not commentary. Thinking
+is dimmed per delta rather than once around the run: a log line from the agent thread
+landing in the middle would otherwise inherit the colour and never see its reset.
+
+An `edit` call prints as a diff instead of its arguments (`app/edit_diff.cpp`): `-` lines
+in red for `old_string`, `+` in green for `new_string`. No matching and no hunks — the two
+sides are what the model asked for verbatim, and lining up two short snippets says less
+than printing both. Arguments that do not parse as an edit fall back to the raw JSON,
+because a call this cannot read is exactly the one worth seeing. This is stderr only: the
+overlay shows tool detail as the model wrote it.
+
 ## 6. Module architecture
 
 ### Layering
@@ -563,8 +585,8 @@ behave identically everywhere and lets it abort an in-flight request immediately
 
 ## 7. Overlay (phase 3)
 
-A togglable half-transparent chat overlay drawn on top of the running shader. The shader
-keeps animating behind it at vsync.
+A togglable, mostly transparent chat overlay drawn on top of the running shader. The
+shader keeps animating behind it at vsync.
 
 - **Dear ImGui** with the SDL3 and OpenGL3 backends, pointed at our glad loader
   (`IMGUI_IMPL_OPENGL_LOADER_CUSTOM`) so there is still exactly one GL loader. It lives in
@@ -572,6 +594,11 @@ keeps animating behind it at vsync.
 - Frame order is **shader → `session.pump()` → ImGui → swap**. The pump stays before ImGui
   so a screenshot still captures the shader alone, not the chat on top of it.
 - Layout: one full-window transparent panel, transcript above, input pinned at the bottom.
+- Panel background alpha is 0.28 and `--overlay-alpha` moves it across `[0, 1]`. It was
+  0.55, which read like a document with a shader somewhere behind it; the point of the
+  tool is to watch the shader while the chat runs. Only the background fades — text is
+  drawn at full opacity whatever the flag says, since fading it over a moving shader
+  costs legibility and buys nothing the background does not already give.
 
 ### Font
 
@@ -633,7 +660,10 @@ tool results. What varies is who shows it.
 
 - **stderr always gets all of it**, untruncated and unedited — including the newlines the
   model wrote. A log you cannot reconstruct a session from is not worth keeping, and it is
-  trivially redirected.
+  trivially redirected. Colour and the `edit` diff are formatting laid over that same
+  complete text (see *Logging*); nothing is dropped for either, and one trailing newline
+  on a block is the only byte the formatter takes, because the block ends in a newline of
+  its own anyway.
 - **The overlay hides thinking and detail by default**, and `F1` reveals them. It also
   trims whitespace at the two ends of every streamed line: a reply ending `"...done.\n\n"`
   drew two empty rows before the tool call it was announcing, and a delta that was

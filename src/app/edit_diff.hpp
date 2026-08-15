@@ -1,0 +1,22 @@
+#pragma once
+
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace slop {
+
+// Renders an `edit` tool call's arguments as a diff: every line of old_string
+// as a red `-`, every line of new_string as a green `+`. No matching and no
+// hunks -- the two sides are what the model asked for verbatim, and a real
+// line-up of two short snippets reads worse than both blocks in full.
+//
+// nullopt when the arguments are not an edit this understands (invalid JSON,
+// missing or non-string fields, both sides empty), and the caller should print
+// the raw arguments instead rather than hide something it failed to parse.
+//
+// The result has no trailing newline and no indentation of its own; the caller
+// indents the block. Colour follows ansi::enabled().
+std::optional<std::string> format_edit_diff(std::string_view arguments_json);
+
+}  // namespace slop

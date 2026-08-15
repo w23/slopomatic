@@ -190,6 +190,29 @@ TEST_CASE("--font and --font-size are windowed-only") {
     CHECK_FALSE(parse(Mode::Windowed, {"--font-size", "4096"}).has_value());
 }
 
+TEST_CASE("--overlay-alpha takes a fraction, and only in the windowed binary") {
+    clear_env();
+
+    auto bare = parse(Mode::Windowed, {});
+    REQUIRE(bare.has_value());
+    CHECK(bare->config.overlay_alpha == doctest::Approx(0.28));
+
+    auto parsed = parse(Mode::Windowed, {"--overlay-alpha", "0.75"});
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->config.overlay_alpha == doctest::Approx(0.75));
+
+    // Both ends are meaningful: 0 is text floating on the shader, 1 hides it.
+    CHECK(parse(Mode::Windowed, {"--overlay-alpha", "0"}).has_value());
+    CHECK(parse(Mode::Windowed, {"--overlay-alpha", "1"}).has_value());
+
+    CHECK_FALSE(parse(Mode::Headless, {"--overlay-alpha", "0.5"}).has_value());
+    CHECK_FALSE(parse(Mode::Windowed, {"--overlay-alpha"}).has_value());
+    CHECK_FALSE(parse(Mode::Windowed, {"--overlay-alpha", "-0.1"}).has_value());
+    CHECK_FALSE(parse(Mode::Windowed, {"--overlay-alpha", "1.5"}).has_value());
+    CHECK_FALSE(parse(Mode::Windowed, {"--overlay-alpha", "half"}).has_value());
+    CHECK_FALSE(parse(Mode::Windowed, {"--overlay-alpha", "nan"}).has_value());
+}
+
 TEST_CASE("SLOPOMATIC_FONT is the environment's way to say --font") {
     clear_env();
     ::setenv("SLOPOMATIC_FONT", "/fonts/env.ttf", 1);

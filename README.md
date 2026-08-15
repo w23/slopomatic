@@ -177,9 +177,10 @@ the agent tests use a fake transport in-process, and the integration tests run a
 OpenAI-compatible endpoint on an ephemeral local port. Every test carries its own timeout,
 so a hang fails the suite rather than blocking it.
 
-- **Unit** (112 cases) — shader store, config and env precedence, base64, image downscale,
+- **Unit** (120 cases) — shader store, config and env precedence, base64, image downscale,
   the font search, the chat wire format and stream parser, tool dispatch, the transcript
-  model, and the whole agent turn loop against a scripted fake transport.
+  model, the `edit` diff rendering, and the whole agent turn loop against a scripted fake
+  transport.
 - **Integration** (21 cases, plus 3 windowed) — rendering and PNG orientation, compiler
   line numbers, the CLI exit-code matrix, and full agent turns over real SSE, including
   repair of a broken shader, retry and cancellation behaviour, and turns driven through
@@ -234,8 +235,41 @@ there is no range to declare and no atlas to size up front: whatever the file co
 CJK included — renders. What the file does not cover shows as the font's own missing-glyph
 box. Text input is UTF-8 throughout, so non-ASCII prompts can be typed as well as read.
 
+The chat panel is mostly transparent (0.28) so the shader behind it stays watchable while
+you read; `--overlay-alpha A` moves that anywhere in `[0, 1]`, where `0` leaves the text
+floating on the render and `1` hides the shader completely. Only the background fades —
+the text is always drawn at full opacity, because a half-faded transcript over a moving
+shader is unreadable.
+
 stderr always carries the complete transcript — thinking included, nothing truncated —
 whatever the overlay is currently showing. Redirect it if you don't want the noise.
+
+### Reading the log
+
+stderr is coloured when it is a terminal: the `[inf]`/`[wrn]`/`[err]` gutter carries the
+level, the model's thinking is dimmed, tool names are cyan, and a tool result is green for
+`ok` and red for a failure — including whatever the GLSL compiler said, which is the part
+you actually came to read. The model's answer keeps the terminal's own colour: it is the
+one thing here that is not commentary.
+
+An `edit` call is shown as a diff rather than as its JSON arguments — `old_string` in red
+with a `-`, `new_string` in green with a `+`, one marker per line:
+
+```
+[inf] -> edit
+      - vec3 col = vec3(1.0);
+      + vec3 col = vec3(0.4, 0.1, 0.8);
+```
+
+There is no matching or hunking: both sides are printed in full, because that is exactly
+what the model asked to happen. Arguments that are not a recognisable edit (bad JSON, a
+missing field) still print raw — an unparseable call is worth seeing, not hiding.
+
+Colour follows the usual conventions and is decided once at startup: off when stderr is
+not a tty, when `TERM=dumb`, or when `NO_COLOR` is set; forced on by `FORCE_COLOR` or
+`CLICOLOR_FORCE`, which is how a redirected log keeps its colours (`2> >(less -R)`). With
+colour off, not a single escape byte is written, so a redirected log is the same plain
+text it always was.
 
 One turn runs at a time: you can keep typing while the model works, but sending waits
 until it finishes. Quitting during a turn aborts the request in flight rather than waiting

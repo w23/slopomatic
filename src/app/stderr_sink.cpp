@@ -7,19 +7,44 @@
 #include <optional>
 #include <string>
 
+#include "app/edit_diff.hpp"
+#include "util/ansi.hpp"
 #include "util/log.hpp"
 
 namespace slop {
 namespace {
+
+// The continuation indent is six columns because that is the width of the
+// "[inf] " gutter on screen -- escape sequences take no columns, so it stays
+// right whether or not colour is on.
+constexpr const char* kIndent = "      ";
 
 // Indents a block so a multi-line tool result reads as one unit in the log.
 void write_block(std::string_view prefix, std::string_view text) {
     std::fwrite(prefix.data(), 1, prefix.size(), stderr);
     for (char character : text) {
         std::fputc(character, stderr);
-        if (character == '\n') std::fputs("      ", stderr);
+        if (character == '\n') std::fputs(kIndent, stderr);
     }
     if (text.empty() || text.back() != '\n') std::fputc('\n', stderr);
+    std::fflush(stderr);
+}
+
+// write_block ends the block with a newline of its own, so the one the text
+// already carries would only leave a last line holding the indent -- and, with
+// colour on, the indent plus a stray reset. Exactly one is dropped: a blank
+// line before it was written on purpose.
+std::string_view drop_final_newline(std::string_view text) {
+    if (!text.empty() && text.back() == '\n') text.remove_suffix(1);
+    return text;
+}
+
+// Same gutter the logger draws, so tool lines line up with everything else.
+std::string gutter() { return ansi::paint(ansi::Style::Grey, "[inf]") + " "; }
+
+void write_styled(ansi::Style style, std::string_view text) {
+    const std::string painted = ansi::paint(style, text);
+    std::fwrite(painted.data(), 1, painted.size(), stderr);
     std::fflush(stderr);
 }
 
@@ -66,6 +91,8 @@ void StderrSink::render(const AgentEvent& event) {
                 end_line();
                 reasoning_ = false;
             }
+            // The answer is the one thing here that is not commentary, so it
+            // keeps the terminal's own colour.
             std::fwrite(event.text.data(), 1, event.text.size(), stderr);
             std::fflush(stderr);
             mid_line_ = event.text.back() != '\n';
@@ -75,26 +102,46 @@ void StderrSink::render(const AgentEvent& event) {
             if (event.text.empty()) return;
             if (!reasoning_) {
                 end_line();
-                log::info("(thinking)");
+                log::info("{}", ansi::paint(ansi::Style::Dim, "(thinking)"));
                 reasoning_ = true;
             }
-            std::fwrite(event.text.data(), 1, event.text.size(), stderr);
-            std::fflush(stderr);
+            // Dimmed per chunk rather than once around the whole run: anything
+            // logged from the agent thread in between would otherwise inherit
+            // the colour and never get its reset.
+            write_styled(ansi::Style::Dim, event.text);
             mid_line_ = event.text.back() != '\n';
             return;
 
-        case AgentEvent::Kind::ToolCall:
+        case AgentEvent::Kind::ToolCall: {
             end_line();
             reasoning_ = false;
-            write_block("[inf] -> " + std::string(event.name) + " ", event.text);
+            const std::string head = gutter() + ansi::paint(ansi::Style::Cyan, "-> " + event.name);
+            // An edit is two blocks of shader source wrapped in JSON escapes,
+            // which is unreadable exactly where reading matters most. Shown as
+            // a diff instead; anything else is small enough to stay raw.
+            if (event.name == "edit") {
+                if (auto diff = format_edit_diff(event.text)) {
+                    write_block(head + "\n" + kIndent, *diff);
+                    return;
+                }
+            }
+            write_block(head + " ", ansi::paint(ansi::Style::Dim, drop_final_newline(event.text)));
             return;
+        }
 
-        case AgentEvent::Kind::ToolResult:
+        case AgentEvent::Kind::ToolResult: {
             end_line();
-            write_block(std::string("[inf] <- ") + std::string(event.name) +
-                            (event.ok ? " ok\n      " : " FAILED\n      "),
-                        event.text);
+            const std::string head =
+                gutter() + ansi::paint(ansi::Style::Cyan, "<- " + event.name) + " " +
+                (event.ok ? ansi::paint(ansi::Style::Green, "ok")
+                          : ansi::paint(ansi::Style::Red, "FAILED")) +
+                "\n" + kIndent;
+            // A failure is usually the compiler talking, and that is the text
+            // you came to read; a success is a receipt.
+            write_block(head, ansi::paint(event.ok ? ansi::Style::Dim : ansi::Style::Red,
+                                          drop_final_newline(event.text)));
             return;
+        }
 
         case AgentEvent::Kind::Waiting:
             // Once a second, and superseded by the next one: a status belongs
@@ -125,7 +172,10 @@ bool ask_retry_on_terminal(const CancelToken& cancel, std::string_view reason, i
     if (isatty(STDIN_FILENO) == 0) return false;
 
     log::warn("{} consecutive failures: {}", attempts, reason);
-    std::fputs("[ask] keep retrying? the turn resumes where it left off [Y/n] ", stderr);
+    const std::string question =
+        ansi::paint(ansi::Style::Yellow, "[ask]") +
+        " keep retrying? the turn resumes where it left off [Y/n] ";
+    std::fwrite(question.data(), 1, question.size(), stderr);
     std::fflush(stderr);
 
     const auto answer = read_line_or_cancel(cancel);

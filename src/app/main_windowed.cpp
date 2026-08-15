@@ -14,6 +14,7 @@
 #include "render/renderer.hpp"
 #include "shader/store.hpp"
 #include "ui/overlay.hpp"
+#include "util/ansi.hpp"
 #include "util/cancel.hpp"
 #include "util/clock.hpp"
 #include "util/log.hpp"
@@ -40,6 +41,9 @@ void handle_interrupt(int) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Before anything can log, including a usage error.
+    ansi::set_enabled(ansi::stderr_wants_colour());
+
     auto parsed = parse_args(Mode::Windowed, argc, argv);
     if (!parsed) {
         log::error("{}", parsed.error().message);
@@ -84,6 +88,7 @@ int main(int argc, char** argv) {
         log::error("{}", status.error().message);
         return 1;
     }
+    overlay.set_background_alpha(config.overlay_alpha);
 
     CancelToken cancel;
     // The back buffer holds the frame about to be shown, so this is literally

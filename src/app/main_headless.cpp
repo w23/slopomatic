@@ -12,6 +12,7 @@
 #include "render/readback.hpp"
 #include "render/renderer.hpp"
 #include "shader/store.hpp"
+#include "util/ansi.hpp"
 #include "util/cancel.hpp"
 #include "util/log.hpp"
 #include "util/png.hpp"
@@ -32,6 +33,9 @@ void handle_interrupt(int) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Before anything can log, including a usage error.
+    ansi::set_enabled(ansi::stderr_wants_colour());
+
     auto parsed = parse_args(Mode::Headless, argc, argv);
     if (!parsed) {
         log::error("{}", parsed.error().message);
