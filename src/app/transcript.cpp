@@ -1,6 +1,9 @@
 #include "app/transcript.hpp"
 
+#include <algorithm>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace slop {
 namespace {
@@ -15,10 +18,39 @@ std::string status_for(const std::string& tool) {
     return tool;
 }
 
+// Models separate their own paragraphs with newlines, and a reply that ends
+// "...done.\n\n" would otherwise draw two empty lines before whatever follows
+// -- usually the tool call it was announcing. The newlines inside a line are
+// the model's own formatting and are left alone; only the ones at the two ends
+// are separation from something else, and the layout already provides that.
+constexpr std::string_view kBlank = " \t\r\n";
+
+std::string_view without_leading_blanks(std::string_view text) {
+    const auto at = text.find_first_not_of(kBlank);
+    return at == std::string_view::npos ? std::string_view{} : text.substr(at);
+}
+
+void drop_trailing_blanks(std::string& text) {
+    const auto at = text.find_last_not_of(kBlank);
+    text.erase(at == std::string::npos ? 0 : at + 1);
+}
+
 }  // namespace
 
 void Transcript::close_lines() {
-    for (auto& entry : entries_) entry.streaming = false;
+    for (auto& entry : entries_) {
+        if (!entry.streaming) continue;
+        entry.streaming = false;
+        drop_trailing_blanks(entry.text);
+    }
+
+    // A streamed line can turn out to have been nothing but the whitespace
+    // separating it from the next one -- one delta of "\n\n", then a tool call.
+    // An empty line is still a line to ImGui, so it goes.
+    std::erase_if(entries_, [](const TranscriptEntry& entry) {
+        return entry.text.empty() && (entry.kind == TranscriptEntry::Kind::Assistant ||
+                                      entry.kind == TranscriptEntry::Kind::Reasoning);
+    });
 }
 
 TranscriptEntry& Transcript::open_line(TranscriptEntry::Kind kind) {
@@ -34,17 +66,23 @@ TranscriptEntry& Transcript::open_line(TranscriptEntry::Kind kind) {
 
 void Transcript::render(const AgentEvent& event) {
     switch (event.kind) {
-        case AgentEvent::Kind::AssistantDelta:
+        case AgentEvent::Kind::AssistantDelta: {
             if (event.text.empty()) return;
-            open_line(TranscriptEntry::Kind::Assistant).text += event.text;
+            auto& line = open_line(TranscriptEntry::Kind::Assistant);
+            line.text += line.text.empty() ? without_leading_blanks(event.text)
+                                           : std::string_view(event.text);
             status_.clear();  // it is talking, not working
             break;
+        }
 
-        case AgentEvent::Kind::ReasoningDelta:
+        case AgentEvent::Kind::ReasoningDelta: {
             if (event.text.empty()) return;
-            open_line(TranscriptEntry::Kind::Reasoning).text += event.text;
+            auto& line = open_line(TranscriptEntry::Kind::Reasoning);
+            line.text += line.text.empty() ? without_leading_blanks(event.text)
+                                           : std::string_view(event.text);
             status_ = "thinking";
             break;
+        }
 
         case AgentEvent::Kind::ToolCall:
             close_lines();

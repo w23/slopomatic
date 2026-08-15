@@ -569,9 +569,14 @@ The event stream always carries everything: the model's thinking (`reasoning_con
 `reasoning` — both spellings appear in the wild), the full tool arguments and the full
 tool results. What varies is who shows it.
 
-- **stderr always gets all of it**, untruncated. A log you cannot reconstruct a session
-  from is not worth keeping, and it is trivially redirected.
-- **The overlay hides thinking and detail by default**, and `F1` reveals them.
+- **stderr always gets all of it**, untruncated and unedited — including the newlines the
+  model wrote. A log you cannot reconstruct a session from is not worth keeping, and it is
+  trivially redirected.
+- **The overlay hides thinking and detail by default**, and `F1` reveals them. It also
+  trims whitespace at the two ends of every streamed line: a reply ending `"...done.\n\n"`
+  drew two empty rows before the tool call it was announcing, and a delta that was
+  *only* newlines drew an empty line of its own. Newlines *inside* a line are the model's
+  own paragraphing and are left alone. The overlay lays lines out; the model does not.
 
 Reasoning is display-only and never enters the chat history: `Message` has nowhere to put
 it, so it cannot be sent back to the model by accident.

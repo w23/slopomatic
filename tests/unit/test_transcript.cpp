@@ -167,6 +167,43 @@ TEST_CASE("thinking sets a status of its own") {
     CHECK(transcript.status().empty());
 }
 
+TEST_CASE("the newlines a model writes around its own text are not blank lines") {
+    Transcript transcript;
+
+    SUBCASE("trailing ones, which is what put a gap before every tool call") {
+        transcript.render(delta("Let me look at it.\n\n"));
+        transcript.render(tool_call("read"));
+
+        REQUIRE(transcript.entries().size() == 2);
+        CHECK(transcript.entries()[0].text == "Let me look at it.");
+    }
+
+    SUBCASE("leading ones, and the blank lines the model meant to keep") {
+        transcript.render(delta("\n\nFirst.\n\nSecond."));
+        REQUIRE(transcript.entries().size() == 1);
+        CHECK(transcript.entries()[0].text == "First.\n\nSecond.");
+    }
+
+    SUBCASE("a line that was only separation is not a line at all") {
+        transcript.render(delta("Done."));
+        transcript.render(tool_call("compile"));
+        transcript.render(tool_result("compile", true));
+        transcript.render(delta("\n\n"));  // nothing but the gap before the next thing
+        transcript.render(tool_call("screenshot"));
+
+        REQUIRE(transcript.entries().size() == 3);
+        CHECK(transcript.entries()[0].text == "Done.");
+        CHECK(transcript.entries()[2].kind == TranscriptEntry::Kind::Tool);
+    }
+
+    SUBCASE("thinking is trimmed the same way") {
+        transcript.render(AgentEvent{AgentEvent::Kind::ReasoningDelta, {}, "\nhmm\n\n", true});
+        transcript.render(tool_call("read"));
+        REQUIRE(transcript.entries().size() == 2);
+        CHECK(transcript.entries()[0].text == "hmm");
+    }
+}
+
 TEST_CASE("a wait is a status, not a line, and does not steal the scroll") {
     Transcript transcript;
     transcript.add_user("draw a torus");
