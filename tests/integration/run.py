@@ -388,7 +388,7 @@ def agent_turn():
         check(first["path"].endswith("/chat/completions"), f"bad path {first['path']}")
         check(first["auth"] == "Bearer secret", "auth header not sent")
         check(first["stream"] is True, "stream flag not set")
-        check(first["tools"] == ["read", "edit", "compile", "screenshot"],
+        check(first["tools"] == ["read", "edit", "move", "compile", "screenshot"],
               f"unexpected tools {first['tools']}")
         check(any("not compiled it" in s["last"] for s in api.seen),
               "no synthetic compile nudge after the model stopped dirty")
@@ -401,6 +401,39 @@ def agent_turn():
     check("Now it is yellow." in done.stderr, "assistant text never reached the sink")
     _, _, rows = read_png(png_for(path))
     check(rows[0][:3] == b"\xff\xff\x00", f"expected yellow, got {rows[0][:3]!r}")
+
+
+@scenario
+def agent_move_block():
+    """Reordering the shader goes through `move`, and what lands on disk is the
+    rearranged file rather than something retyped."""
+    body = ("#version 330 core\n"
+            "uniform float fTime;\n"
+            "uniform vec2 v2Resolution;\n"
+            "layout(location = 0) out vec4 v4FragColor;\n"
+            "vec3 tint() { return vec3(1.0, 0.0, 0.0); }\n"
+            "void main() { v4FragColor = vec4(tint(), 1.0); }\n")
+    path = shader(body=body, name="move.glsl")
+
+    def script(n):
+        # Put the helper straight after the #version line: pointless as GLSL,
+        # unambiguous on disk.
+        return {
+            0: [call("move", json.dumps({"first": 5, "last": 5, "before": 2}))],
+            1: [call("compile", "{}")],
+        }.get(n, [say("Moved it.")])
+
+    with MockAPI(script) as api:
+        done = run(["--size", "16x16", "--prompt", "move the helper up", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
+        check(any("moved 1 line(s)" in s["last"] for s in api.seen),
+              "the move result never reached the model")
+
+    lines = open(path).read().splitlines()
+    check(lines[1] == "vec3 tint() { return vec3(1.0, 0.0, 0.0); }",
+          f"the helper is not where it was moved to: {lines[:3]}")
+    check(len(lines) == 6, f"lines were lost or gained: {len(lines)}")
 
 
 @scenario
@@ -464,7 +497,7 @@ def agent_no_vision():
         done = run(["--size", "16x16", "--no-vision", "--prompt", "hi", path],
                    env={"SLOPOMATIC_API_URL": api.url})
         check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-300:]}")
-        check(api.seen[0]["tools"] == ["read", "edit", "compile"],
+        check(api.seen[0]["tools"] == ["read", "edit", "move", "compile"],
               f"screenshot should be withheld, got {api.seen[0]['tools']}")
 
 
@@ -626,7 +659,7 @@ def windowed_turn():
 
     check(len(api.seen) >= 3, f"turn did not complete, saw {len(api.seen)} requests")
     check("1.0, 0.0, 1.0" in open(path).read(), "the shader was never written to disk")
-    check(api.seen[0]["tools"] == ["read", "edit", "write", "compile", "screenshot"],
+    check(api.seen[0]["tools"] == ["read", "edit", "move", "write", "compile", "screenshot"],
           f"unexpected tools {api.seen[0]['tools']}")
 
 

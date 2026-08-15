@@ -9,6 +9,7 @@ namespace {
 std::string status_for(const std::string& tool) {
     if (tool == "read") return "reading the shader";
     if (tool == "edit" || tool == "write") return "editing the shader";
+    if (tool == "move") return "rearranging the shader";
     if (tool == "compile") return "compiling";
     if (tool == "screenshot") return "looking at the result";
     return tool;

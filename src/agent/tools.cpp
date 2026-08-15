@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <charconv>
 
 namespace slop {
 namespace {
@@ -23,6 +24,24 @@ Result<std::string> required_string(const json& args, const char* key) {
     auto found = args.find(key);
     if (found == args.end() || !found->is_string()) return fail("missing required string '{}'", key);
     return found->get<std::string>();
+}
+
+Result<int> required_int(const json& args, const char* key) {
+    auto found = args.find(key);
+    if (found == args.end()) return fail("missing required line number '{}'", key);
+    if (found->is_number_integer()) return found->get<int>();
+
+    // Models quote their numbers often enough that accepting "12" is cheaper
+    // than the round trip spent explaining that it should not have.
+    if (found->is_string()) {
+        const auto& text = found->get_ref<const std::string&>();
+        int value = 0;
+        const auto* end = text.data() + text.size();
+        if (auto [stop, ec] = std::from_chars(text.data(), end, value);
+            ec == std::errc{} && stop == end)
+            return value;
+    }
+    return fail("'{}' must be a whole line number", key);
 }
 
 int count_lines(std::string_view text) {
@@ -73,6 +92,26 @@ ToolOutcome run_write(const json& args, ShaderStore& store) {
     return outcome;
 }
 
+ToolOutcome run_move(const json& args, ShaderStore& store) {
+    auto first = required_int(args, "first");
+    if (!first) return failure(first.error().message);
+    auto last = required_int(args, "last");
+    if (!last) return failure(last.error().message);
+    auto before = required_int(args, "before");
+    if (!before) return failure(before.error().message);
+
+    auto moved = store.move_lines(*first, *last, *before);
+    if (!moved) return failure(moved.error().message);
+
+    // lines_changed stays 0 on purpose: moving code writes nothing new, so
+    // there is nothing for the compiler to have an opinion about that it did
+    // not already have. It does not spend the edit budget.
+    return success(std::format("moved {} line(s); the shader still has {} lines, in a new "
+                               "order -- read it again before the next line number you use. "
+                               "Nothing is on screen until you call compile.",
+                               *moved, count_lines(store.source())));
+}
+
 ToolOutcome run_compile(ShaderStore& store, RenderControl& render) {
     const CompileResult result = render.compile_and_swap(store.source());
 
@@ -114,6 +153,19 @@ std::vector<ToolSpec> tool_specs(const ToolOptions& options) {
               "replace_all":{"type":"boolean","description":"replace every occurrence"}},
             "required":["old_string","new_string"]})"});
 
+    specs.push_back(
+        {"move",
+         "Move a block of lines somewhere else without retyping it. Lines first..last "
+         "(inclusive, numbered as read shows them) are cut and reinserted in front of "
+         "line `before`; use one past the last line to move a block to the end. Prefer "
+         "this to deleting code in one edit and typing it back in another. Line numbers "
+         "change afterwards. Not visible until you call compile.",
+         R"({"type":"object","properties":{
+              "first":{"type":"integer","description":"first line of the block, 1-based"},
+              "last":{"type":"integer","description":"last line of the block, inclusive"},
+              "before":{"type":"integer","description":"the line the block should end up in front of"}},
+            "required":["first","last","before"]})"});
+
     if (options.write)
         specs.push_back({"write",
                          "Replace the whole shader source. Only for a rewrite from scratch; "
@@ -151,6 +203,7 @@ ToolOutcome dispatch_tool(std::string_view name, std::string_view arguments_json
 
     if (name == "read") return run_read(store);
     if (name == "edit") return run_edit(args, store);
+    if (name == "move") return run_move(args, store);
     if (name == "write") {
         // Called despite not being offered: say why, rather than letting a
         // model that remembers the tool from elsewhere think it succeeded.

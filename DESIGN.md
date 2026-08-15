@@ -284,10 +284,17 @@ A tool that is not offered is also *refused* when called anyway, with the reason
 pointer to `edit`. Models carry habits between sessions and will call a tool that is not
 in the list; answering with a plain "unknown tool" invites them to try again.
 
+`move` exists because rearranging is the one refactor string replacement is bad at: with
+`edit` alone, moving a block means typing it out twice — once to delete it and once to put
+it back — and retyping is where the corruption happens. It is line-addressed, which is the
+only sane way to say "this block", and it costs nothing from the edit budget: nothing is
+rewritten, so there is nothing new for the compiler to have an opinion about.
+
 | Tool | Args | Behavior |
 | --- | --- | --- |
 | `read` | — | Full current source, line-numbered (`cat -n` style). |
 | `edit` | `old_string`, `new_string`, `replace_all?` | Exact string replacement. Errors if `old_string` is absent or non-unique (unless `replace_all`). No line/offset addressing. |
+| `move` | `first`, `last`, `before` | Cut lines `first..last` (1-based, inclusive, as `read` numbers them) and reinsert them in front of line `before`; one past the end means the end. Refuses a range that would land where it started. |
 | `write` | `content` | Replace the whole buffer. **Off unless `--enable-write`.** |
 | `compile` | — | Compile+link on the render thread. On success, swap the live program and save to disk. Returns the driver log either way. |
 | `screenshot` | — | Exactly what is on screen now. `slopomatic`: read back the back buffer between draw and swap. `headslop`: render one frame at `--time`, then read back. Downscaled to max 768 px, sent as PNG. |

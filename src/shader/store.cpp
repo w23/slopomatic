@@ -3,6 +3,8 @@
 #include <fstream>
 #include <sstream>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #include "shader/default_shader.hpp"
 
@@ -58,6 +60,61 @@ Result<int> ShaderStore::replace(std::string_view old_text, std::string_view new
     }
     dirty_ = true;
     return count;
+}
+
+Result<int> ShaderStore::move_lines(int first, int last, int before) {
+    if (source_.empty()) return fail("the shader is empty; there is nothing to move");
+
+    // Split into lines without their terminators. Whether the file ended with a
+    // newline is remembered and restored, so moving the last line up does not
+    // quietly change how the file ends.
+    const bool trailing_newline = source_.back() == '\n';
+    std::vector<std::string> lines;
+    for (size_t at = 0; at <= source_.size();) {
+        const auto end = source_.find('\n', at);
+        if (end == std::string::npos) {
+            lines.push_back(source_.substr(at));
+            break;
+        }
+        lines.push_back(source_.substr(at, end - at));
+        at = end + 1;
+        if (at == source_.size()) break;  // the trailing newline ends the file
+    }
+
+    const int count = static_cast<int>(lines.size());
+    if (first < 1 || last < first || last > count)
+        return fail("cannot move lines {}..{}: the shader has {} lines", first, last, count);
+    if (before < 1 || before > count + 1)
+        return fail("cannot move before line {}: the shader has {} lines, so {} is as far "
+                    "down as it goes",
+                    before, count, count + 1);
+    // Landing inside the block, or immediately either side of it, is a no-op --
+    // and far more likely to be a miscounted line than an intention.
+    if (before >= first && before <= last + 1)
+        return fail("moving lines {}..{} to before line {} would leave them exactly where "
+                    "they are",
+                    first, last, before);
+
+    const auto begin = lines.begin() + (first - 1);
+    const auto end = lines.begin() + last;
+    std::vector<std::string> block(begin, end);
+    lines.erase(begin, end);
+
+    // `before` is numbered in the source the model read, so an insertion point
+    // below the block has to come back up by the size of what was removed.
+    int at = before - 1;
+    if (before > last) at -= static_cast<int>(block.size());
+    lines.insert(lines.begin() + at, block.begin(), block.end());
+
+    std::string rebuilt;
+    rebuilt.reserve(source_.size());
+    for (size_t line = 0; line < lines.size(); ++line) {
+        rebuilt += lines[line];
+        if (line + 1 < lines.size() || trailing_newline) rebuilt += '\n';
+    }
+    source_ = std::move(rebuilt);
+    dirty_ = true;
+    return static_cast<int>(block.size());
 }
 
 std::string ShaderStore::numbered() const {

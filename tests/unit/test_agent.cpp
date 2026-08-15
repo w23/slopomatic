@@ -266,6 +266,33 @@ TEST_CASE("both limits at zero means the model is trusted to compile when it lik
     CHECK(last_tool_message(transport, 1).find("more edit(s)") == std::string::npos);
 }
 
+TEST_CASE("moving code around does not spend the edit budget") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "a\nb\nc\nd\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+
+    // Three moves are three times the edit limit, and rewrite nothing.
+    ScriptedTransport transport{{
+        Step::stream({call_chunk("m1", "move", R"({"first":1,"last":1,"before":3})")}),
+        Step::stream({call_chunk("m2", "move", R"({"first":1,"last":1,"before":3})")}),
+        Step::stream({call_chunk("m3", "move", R"({"first":1,"last":1,"before":3})")}),
+        Step::stream({edit_call("c1", "d", "D")}),
+        Step::stream({call_chunk("c2", "compile", "{}")}),
+        Step::stream({text_chunk("done")}),
+    }};
+
+    auto options = fast_options();
+    options.max_edits_between_compiles = 3;
+    Agent agent(std::move(options), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("tidy it up").has_value());
+
+    CHECK(render.compiles == 1);  // only the one the model asked for
+    // The edit that followed three moves is still the first of its budget.
+    CHECK(last_tool_message(transport, 4).find("2 more edit(s)") != std::string::npos);
+}
+
 TEST_CASE("a compile refills the budget, whether or not it succeeded") {
     TempDir dir;
     auto store = ShaderStore::load(dir.file("s.glsl", "a\nb\nc\nd\n"));
@@ -343,8 +370,8 @@ TEST_CASE("write is not offered unless the run asked for it") {
         return joined;
     };
 
-    CHECK(names_for(false) == "read edit compile screenshot ");
-    CHECK(names_for(true) == "read edit write compile screenshot ");
+    CHECK(names_for(false) == "read edit move compile screenshot ");
+    CHECK(names_for(true) == "read edit move write compile screenshot ");
 }
 
 TEST_CASE("vision off withholds the screenshot tool from the request") {
@@ -361,7 +388,7 @@ TEST_CASE("vision off withholds the screenshot tool from the request") {
     REQUIRE(agent.run_turn("hi").has_value());
 
     const auto tools = sent(transport)[0]["tools"];
-    CHECK(tools.size() == 3);
+    CHECK(tools.size() == 4);
     for (const auto& tool : tools) CHECK(tool["function"]["name"] != "screenshot");
 }
 

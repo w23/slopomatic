@@ -19,10 +19,10 @@ TEST_CASE("the advertised tool set is edit-first, with write opted into") {
 
     // The default: no whole-shader rewrite. It is the shape of the default
     // that matters here -- a model offered `write` will use it for everything.
-    CHECK(names(tool_specs({})) == "read edit compile screenshot ");
-    CHECK(names(tool_specs({.screenshot = false, .write = false})) == "read edit compile ");
+    CHECK(names(tool_specs({})) == "read edit move compile screenshot ");
+    CHECK(names(tool_specs({.screenshot = false, .write = false})) == "read edit move compile ");
     CHECK(names(tool_specs({.screenshot = true, .write = true})) ==
-          "read edit write compile screenshot ");
+          "read edit move write compile screenshot ");
 
     // Every schema must be a valid JSON object, or the request is rejected.
     for (const auto& spec : tool_specs({.screenshot = true, .write = true})) {
@@ -103,6 +103,44 @@ TEST_CASE("edit and write leave the change invisible until compile") {
 
     CHECK(store->dirty());
     CHECK(render.compiles == 0);  // nothing reached the GPU
+}
+
+TEST_CASE("move rearranges lines and costs nothing from the edit budget") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "a\nb\nc\nd\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+
+    SUBCASE("a plain move") {
+        const auto outcome =
+            dispatch_tool("move", R"({"first":3,"last":4,"before":1})", *store, render);
+        CHECK(outcome.ok);
+        CHECK(store->source() == "c\nd\na\nb\n");
+        CHECK(outcome.lines_changed == 0);  // nothing was rewritten
+        CHECK(outcome.text.find("moved 2 line(s)") != std::string::npos);
+        CHECK(store->dirty());  // still needs a compile to reach the screen
+    }
+
+    SUBCASE("quoted numbers are taken as numbers") {
+        const auto outcome =
+            dispatch_tool("move", R"({"first":"3","last":"4","before":"1"})", *store, render);
+        CHECK(outcome.ok);
+        CHECK(store->source() == "c\nd\na\nb\n");
+    }
+
+    SUBCASE("a bad range comes back as a message, not a mangled shader") {
+        const auto outcome =
+            dispatch_tool("move", R"({"first":1,"last":9,"before":1})", *store, render);
+        CHECK_FALSE(outcome.ok);
+        CHECK(outcome.text.find("has 4 lines") != std::string::npos);
+        CHECK(store->source() == "a\nb\nc\nd\n");
+    }
+
+    SUBCASE("a missing argument is named") {
+        const auto outcome = dispatch_tool("move", R"({"first":1,"last":2})", *store, render);
+        CHECK_FALSE(outcome.ok);
+        CHECK(outcome.text.find("before") != std::string::npos);
+    }
 }
 
 TEST_CASE("a tool that was not offered is refused, with the reason") {

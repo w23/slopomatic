@@ -36,6 +36,14 @@ public:
     // absent, or occurs more than once while `all` is false.
     Result<int> replace(std::string_view old_text, std::string_view new_text, bool all);
 
+    // Backs the `move` tool: cuts lines [first, last] (1-based, inclusive) and
+    // reinserts them in front of line `before`, numbered as the source reads
+    // now. `before` may be one past the last line, meaning the end. Returns the
+    // number of lines moved. Rearranging is the one refactor that string
+    // replacement is bad at: the block has to be retyped twice to do it with
+    // `edit`, which is exactly where models corrupt code.
+    Result<int> move_lines(int first, int last, int before);
+
     // Backs the `read` tool: `cat -n` style, 1-based.
     std::string numbered() const;
 

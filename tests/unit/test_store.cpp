@@ -92,6 +92,68 @@ TEST_CASE("ShaderStore::numbered is 1-based and emits no phantom trailing line")
     }
 }
 
+TEST_CASE("ShaderStore::move_lines rearranges without retyping") {
+    TempDir dir;
+
+    SUBCASE("a block moves up, and the lines it passes keep their order") {
+        auto store = ShaderStore::load(dir.file("a.glsl", "a\nb\nc\nd\ne\n"));
+        REQUIRE(store.has_value());
+        auto moved = store->move_lines(4, 5, 2);
+        REQUIRE(moved.has_value());
+        CHECK(*moved == 2);
+        CHECK(store->source() == "a\nd\ne\nb\nc\n");
+        CHECK(store->dirty());
+    }
+
+    SUBCASE("a block moves down, with `before` numbered as the model read it") {
+        auto store = ShaderStore::load(dir.file("b.glsl", "a\nb\nc\nd\ne\n"));
+        REQUIRE(store.has_value());
+        REQUIRE(store->move_lines(1, 2, 5).has_value());
+        CHECK(store->source() == "c\nd\na\nb\ne\n");
+    }
+
+    SUBCASE("one past the last line means the end") {
+        auto store = ShaderStore::load(dir.file("c.glsl", "a\nb\nc\n"));
+        REQUIRE(store.has_value());
+        REQUIRE(store->move_lines(1, 1, 4).has_value());
+        CHECK(store->source() == "b\nc\na\n");
+    }
+
+    SUBCASE("a file with no trailing newline keeps having none") {
+        auto store = ShaderStore::load(dir.file("d.glsl", "a\nb\nc"));
+        REQUIRE(store.has_value());
+        REQUIRE(store->move_lines(3, 3, 1).has_value());
+        CHECK(store->source() == "c\na\nb");
+    }
+
+    SUBCASE("out of range is refused, and changes nothing") {
+        auto store = ShaderStore::load(dir.file("e.glsl", "a\nb\nc\n"));
+        REQUIRE(store.has_value());
+        CHECK_FALSE(store->move_lines(0, 2, 1).has_value());
+        CHECK_FALSE(store->move_lines(2, 1, 1).has_value());   // last before first
+        CHECK_FALSE(store->move_lines(1, 4, 1).has_value());   // past the end
+        CHECK_FALSE(store->move_lines(1, 2, 5).has_value());   // nowhere to land
+        CHECK_FALSE(store->move_lines(1, 2, 0).has_value());
+        CHECK(store->source() == "a\nb\nc\n");
+        CHECK_FALSE(store->dirty());
+    }
+
+    SUBCASE("a move that would change nothing says so instead of pretending") {
+        auto store = ShaderStore::load(dir.file("f.glsl", "a\nb\nc\n"));
+        REQUIRE(store.has_value());
+        CHECK_FALSE(store->move_lines(2, 2, 2).has_value());  // before itself
+        CHECK_FALSE(store->move_lines(2, 2, 3).has_value());  // just after itself
+        CHECK_FALSE(store->move_lines(1, 3, 2).has_value());  // inside the block
+        CHECK_FALSE(store->dirty());
+    }
+
+    SUBCASE("an empty shader has nothing to move") {
+        auto store = ShaderStore::load(dir.file("g.glsl", ""));
+        REQUIRE(store.has_value());
+        CHECK_FALSE(store->move_lines(1, 1, 2).has_value());
+    }
+}
+
 TEST_CASE("ShaderStore edits stay in memory until save, and mark_clean clears dirty") {
     TempDir dir;
     const auto path = dir.file("s.glsl", "original\n");
