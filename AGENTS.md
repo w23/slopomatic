@@ -35,6 +35,8 @@ Internal operation is like this:
 ### Phase three: text display and interactive loop  (done)
 Use togglable half-transparent text editor overlay on top of the rendered shader to provide chat interface: display AI output, and provide chat input interface.
 - Dear ImGui, with the SDL3 and OpenGL3 backends. See `DESIGN.md` for the keys and the turn model.
+- The overlay font is configurable (`--font`, `SLOPOMATIC_FONT`, `--font-size`) and falls back to a
+  system font, so prompts and replies are not limited to ASCII. See `DESIGN.md`.
 
 ### Phase four: cancellation
 Stop a turn that is already running (`Esc`), without quitting. Reopens the threading

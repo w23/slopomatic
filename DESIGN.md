@@ -174,6 +174,7 @@ channel, no sRGB framebuffer, no gamma conversion applied). Default headless siz
 
 ```
 slopomatic [shader.glsl] [--size WxH] [--prompt "..."] [--no-vision]
+           [--font PATH] [--font-size N]
 headslop   [shader.glsl] [--size WxH] [--time SECONDS] [--prompt "..."] [--no-vision]
 ```
 
@@ -191,6 +192,9 @@ API configuration comes from the environment only. No config file.
 | `SLOPOMATIC_MODEL` | `OPENAI_MODEL` | model name |
 
 The `OPENAI_*` fallbacks exist because that is what most tooling already exports.
+
+`SLOPOMATIC_FONT` is the one non-API variable, read by `slopomatic` only and overridden by
+`--font`; see the overlay's font section for why it is fatal when it will not load.
 
 No temperature/seed/max-tokens knobs yet.
 
@@ -453,7 +457,39 @@ keeps animating behind it at vsync.
 - Frame order is **shader → `session.pump()` → ImGui → swap**. The pump stays before ImGui
   so a screenshot still captures the shader alone, not the chat on top of it.
 - Layout: one full-window transparent panel, transcript above, input pinned at the bottom.
-  ImGui's built-in font scaled by the display scale; no embedded TTF.
+
+### Font
+
+No TTF is embedded — a blob in the binary buys nothing here — but the font built into
+ImGui is ASCII-only, which makes the overlay useless for anyone writing prompts in
+anything else. So the font is chosen at startup, in this order:
+
+1. `--font PATH`
+2. `SLOPOMATIC_FONT`
+3. a search of the usual font directories (`~/.local/share/fonts`, `/usr/local/share`,
+   `/usr/share/fonts`, `%SystemRoot%\Fonts`) for a known file name, monospace first —
+   the overlay shows shader source and compiler errors, and the built-in font is
+   monospace too, so this keeps the automatic choice close to what it replaces
+4. ImGui's built-in font, with a warning saying which glyphs that costs
+
+**A font named explicitly must load; a guessed one need not.** Naming a file and silently
+getting different glyphs is the one outcome nobody asks for, so (1) and (2) failing stops
+the program, while (3) failing only warns. `is_font_file()` sniffs the sfnt signature
+first, because ImGui's own loader answers a non-font with an assert rather than an error.
+
+**No glyph ranges.** ImGui 1.92 bakes glyphs on demand (`ImGuiBackendFlags_RendererHasTextures`,
+which the OpenGL3 backend sets), so a font is loaded whole: every codepoint the file
+covers renders, and the atlas only grows for what is actually drawn. Declaring Cyrillic
+or CJK ranges up front — the pre-1.92 way — would buy nothing and cap what works.
+
+Sizing goes through the style rather than a second atlas: `FontSizeBase` is `--font-size`
+(default 16 points) and `FontScaleDpi` is the display scale, which is why the same setting
+applies to the built-in font as well.
+
+The search itself lives in `util/font.cpp`, not `ui/`, and touches neither ImGui nor SDL.
+That is what lets the unit tests drive it over a fixture directory without a window, a GL
+context or a font rasteriser. `headslop` compiles it and never calls it, and does not
+accept `--font` at all — including from the environment, which the two binaries share.
 
 ### Keys
 

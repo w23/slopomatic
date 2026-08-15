@@ -60,6 +60,7 @@ target_include_directories(stb SYSTEM INTERFACE third_party/stb)
 
 add_library(slop_util STATIC
   src/util/log.cpp
+  src/util/font.cpp
   src/util/image.cpp
   src/util/png.cpp
   src/util/base64.cpp

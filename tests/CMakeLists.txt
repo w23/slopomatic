@@ -27,6 +27,7 @@ add_executable(slop_tests
   unit/test_store.cpp
   unit/test_config.cpp
   unit/test_util.cpp
+  unit/test_font.cpp
   unit/test_chat.cpp
   unit/test_tools.cpp
   unit/test_agent.cpp
@@ -106,7 +107,7 @@ endforeach()
 # slopomatic needs SDL's offscreen driver; the test skips itself if unavailable.
 if(TARGET slopomatic)
   # The overlay build: a full turn driven through the windowed binary.
-  foreach(case windowed_turn cancel_windowed)
+  foreach(case windowed_turn windowed_font cancel_windowed)
     add_test(NAME it.${case}
              COMMAND ${Python3_EXECUTABLE} ${SLOP_IT} ${case} $<TARGET_FILE:slopomatic>)
     set_tests_properties(it.${case} PROPERTIES

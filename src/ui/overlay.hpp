@@ -1,5 +1,7 @@
 #pragma once
 
+#include <filesystem>
+#include <optional>
 #include <string>
 
 #include "app/transcript.hpp"
@@ -7,6 +9,14 @@
 #include "util/error.hpp"
 
 namespace slop {
+
+// What the overlay should render text with. A set `path` was named by the user
+// (--font / SLOPOMATIC_FONT) and so is mandatory; an empty one means "search
+// the system, and fall back to ImGui's built-in font". See Overlay::init.
+struct FontOptions {
+    std::optional<std::filesystem::path> path;
+    float size = 16.0f;  // points, before the display scale
+};
 
 // The chat overlay: a half-transparent panel drawn on top of the running
 // shader. Everything here is render-thread only, which is exactly why the agent
@@ -20,7 +30,9 @@ public:
     Overlay(const Overlay&) = delete;
     Overlay& operator=(const Overlay&) = delete;
 
-    Status init(void* sdl_window, void* gl_context);
+    // Fails when a font was named explicitly and cannot be loaded; an
+    // unsuccessful automatic search only warns.
+    Status init(void* sdl_window, void* gl_context, const FontOptions& font = {});
 
     void on_event(const void* sdl_event) override;
 

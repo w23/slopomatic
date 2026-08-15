@@ -8,6 +8,9 @@
 
 #include <utility>
 
+#include "util/font.hpp"
+#include "util/log.hpp"
+
 namespace slop {
 namespace {
 
@@ -60,6 +63,48 @@ void draw_entry(const TranscriptEntry& entry, bool verbose) {
     }
 }
 
+// ImGui 1.92 bakes glyphs on demand instead of from a fixed range list, so a
+// font is loaded whole: every codepoint the file covers -- Cyrillic, Greek,
+// CJK -- renders without being declared up front, and the atlas only grows for
+// what is actually shown. That is why there is no --font-ranges here.
+//
+// Returns nullptr rather than asserting when the file will not load, which is
+// what ImFontFlags_NoLoadError buys.
+ImFont* add_font(const std::filesystem::path& path, float size) {
+    ImFontConfig cfg;
+    cfg.Flags |= ImFontFlags_NoLoadError;
+    return ImGui::GetIO().Fonts->AddFontFromFileTTF(path.string().c_str(), size, &cfg);
+}
+
+// A named font that will not load is fatal; a guessed one is not. Reported
+// here rather than by the caller because only this function knows which of the
+// two happened.
+Status load_font(const FontOptions& font) {
+    if (font.path) {
+        const std::string name = font.path->string();
+        // Checked before handing it over: ImGui's own loader asserts on a file
+        // that is not a font, and an assert is not an error message.
+        if (!is_font_file(*font.path) || add_font(*font.path, font.size) == nullptr)
+            return fail("cannot load font '{}': unreadable, or not a TTF/OTF file", name);
+        log::info("overlay font: {}", name);
+        return {};
+    }
+
+    const auto found = find_system_font();
+    if (!found) {
+        log::warn("no system font found; falling back to the built-in one, which has ASCII "
+                  "only. Pass --font PATH (or set SLOPOMATIC_FONT) for anything else.");
+        return {};
+    }
+    if (add_font(*found, font.size) == nullptr) {
+        log::warn("system font '{}' would not load; falling back to the built-in ASCII one",
+                  found->string());
+        return {};
+    }
+    log::info("overlay font: {} (found automatically; --font PATH overrides)", found->string());
+    return {};
+}
+
 }  // namespace
 
 Overlay::~Overlay() {
@@ -69,12 +114,20 @@ Overlay::~Overlay() {
     ImGui::DestroyContext();
 }
 
-Status Overlay::init(void* sdl_window, void* gl_context) {
+Status Overlay::init(void* sdl_window, void* gl_context, const FontOptions& font) {
     if (sdl_window == nullptr || gl_context == nullptr)
         return fail("overlay needs a window and a GL context");
 
     IMGUI_CHECKVERSION();
     if (ImGui::CreateContext() == nullptr) return fail("ImGui::CreateContext failed");
+
+    // Every failure below has to unwind the context it was created after,
+    // because the caller has nothing to destroy it with: init() failing means
+    // there is no overlay, and ~Overlay only cleans up a successful one.
+    auto abandon = [](Error error) -> Status {
+        ImGui::DestroyContext();
+        return std::unexpected(std::move(error));
+    };
 
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;  // do not litter the working directory
@@ -86,16 +139,22 @@ Status Overlay::init(void* sdl_window, void* gl_context) {
     style.WindowBorderSize = 0.0f;
     style.ScrollbarSize = 10.0f;
 
-    // No embedded font: the built-in one scaled by the display scale keeps the
-    // binary free of a blob, at the cost of looking plain.
     const float scale = SDL_GetWindowDisplayScale(static_cast<SDL_Window*>(sdl_window));
     if (scale > 0.0f) style.ScaleAllSizes(scale);
+    // FontSizeBase is the size everything is drawn at, FontScaleDpi the
+    // per-monitor multiplier on top: 1.92 scales fonts through the style
+    // rather than by baking a second atlas, so this applies to the built-in
+    // font as much as to a loaded one.
+    style.FontSizeBase = font.size;
+    style.FontScaleDpi = scale > 0.0f ? scale : 1.0f;
+
+    if (auto status = load_font(font); !status) return abandon(std::move(status.error()));
 
     if (!ImGui_ImplSDL3_InitForOpenGL(static_cast<SDL_Window*>(sdl_window), gl_context))
-        return fail("ImGui SDL3 backend failed to initialise");
+        return abandon(Error{"ImGui SDL3 backend failed to initialise"});
     if (!ImGui_ImplOpenGL3_Init("#version 330 core")) {
         ImGui_ImplSDL3_Shutdown();
-        return fail("ImGui OpenGL3 backend failed to initialise");
+        return abandon(Error{"ImGui OpenGL3 backend failed to initialise"});
     }
 
     ready_ = true;

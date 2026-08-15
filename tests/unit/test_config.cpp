@@ -20,8 +20,8 @@ Result<CliResult> parse(Mode mode, std::vector<std::string> args) {
 
 void clear_env() {
     for (const char* name : {"SLOPOMATIC_API_URL", "SLOPOMATIC_API_KEY", "SLOPOMATIC_MODEL",
-                             "OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_API_KEY",
-                             "OPENAI_MODEL"})
+                             "SLOPOMATIC_FONT", "OPENAI_BASE_URL", "OPENAI_API_BASE",
+                             "OPENAI_API_KEY", "OPENAI_MODEL"})
         ::unsetenv(name);
 }
 
@@ -83,6 +83,58 @@ TEST_CASE("--retries must be non-negative") {
     CHECK_FALSE(parse(Mode::Headless, {"--retries", "many"}).has_value());
 }
 
+TEST_CASE("--font and --font-size are windowed-only") {
+    clear_env();
+
+    auto parsed = parse(Mode::Windowed, {"--font", "/fonts/DejaVuSans.ttf", "--font-size", "22.5"});
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->config.font.has_value());
+    CHECK(*parsed->config.font == std::filesystem::path("/fonts/DejaVuSans.ttf"));
+    CHECK(parsed->config.font_size == doctest::Approx(22.5));
+
+    // Nothing asked for: the overlay searches, and may end up with the
+    // built-in font. That is not the same as a font that failed to load.
+    auto bare = parse(Mode::Windowed, {});
+    REQUIRE(bare.has_value());
+    CHECK_FALSE(bare->config.font.has_value());
+    CHECK(bare->config.font_size == doctest::Approx(16.0));
+
+    CHECK_FALSE(parse(Mode::Headless, {"--font", "/fonts/DejaVuSans.ttf"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--font-size", "22"}).has_value());
+    CHECK_FALSE(parse(Mode::Windowed, {"--font"}).has_value());
+    CHECK_FALSE(parse(Mode::Windowed, {"--font", ""}).has_value());
+    CHECK_FALSE(parse(Mode::Windowed, {"--font-size", "0"}).has_value());
+    CHECK_FALSE(parse(Mode::Windowed, {"--font-size", "-3"}).has_value());
+    CHECK_FALSE(parse(Mode::Windowed, {"--font-size", "big"}).has_value());
+    CHECK_FALSE(parse(Mode::Windowed, {"--font-size", "inf"}).has_value());
+    CHECK_FALSE(parse(Mode::Windowed, {"--font-size", "nan"}).has_value());
+    CHECK_FALSE(parse(Mode::Windowed, {"--font-size", "4096"}).has_value());
+}
+
+TEST_CASE("SLOPOMATIC_FONT is the environment's way to say --font") {
+    clear_env();
+    ::setenv("SLOPOMATIC_FONT", "/fonts/env.ttf", 1);
+
+    auto windowed = parse(Mode::Windowed, {});
+    REQUIRE(windowed.has_value());
+    REQUIRE(windowed->config.font.has_value());
+    CHECK(*windowed->config.font == std::filesystem::path("/fonts/env.ttf"));
+
+    SUBCASE("the flag wins") {
+        auto flagged = parse(Mode::Windowed, {"--font", "/fonts/flag.ttf"});
+        REQUIRE(flagged.has_value());
+        CHECK(*flagged->config.font == std::filesystem::path("/fonts/flag.ttf"));
+    }
+
+    SUBCASE("headslop ignores it -- it has no overlay to draw with") {
+        auto headless = parse(Mode::Headless, {});
+        REQUIRE(headless.has_value());
+        CHECK_FALSE(headless->config.font.has_value());
+    }
+
+    clear_env();
+}
+
 TEST_CASE("positional shader path, and -- stops option parsing") {
     clear_env();
 
@@ -107,6 +159,8 @@ TEST_CASE("--help short-circuits without erroring") {
     CHECK_FALSE(usage(Mode::Headless).empty());
     CHECK(usage(Mode::Headless).find("--time") != std::string::npos);
     CHECK(usage(Mode::Windowed).find("--time") == std::string::npos);
+    CHECK(usage(Mode::Windowed).find("--font") != std::string::npos);
+    CHECK(usage(Mode::Headless).find("--font") == std::string::npos);
 }
 
 TEST_CASE("--no-vision and --prompt") {

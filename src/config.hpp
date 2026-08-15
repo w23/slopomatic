@@ -26,6 +26,14 @@ struct Config {
     bool vision = true;
     bool verbose = false;
 
+    // Overlay font, windowed only. A value here was asked for by name (--font
+    // or SLOPOMATIC_FONT) and is therefore mandatory: failing to load it stops
+    // the program instead of quietly showing something else. Empty means "find
+    // a system font, and settle for the built-in one if there is none".
+    std::optional<std::filesystem::path> font;
+    // Reference size in points, multiplied by the display scale at load time.
+    float font_size = 16.0f;
+
     // Consecutive failures tolerated per API request before asking whether to
     // keep going. Resets on every success. 0 fails on the first error.
     int retries = 5;

@@ -78,7 +78,9 @@ int main(int argc, char** argv) {
     }
 
     Overlay overlay;
-    if (auto status = overlay.init(window.native_window(), window.native_context()); !status) {
+    const FontOptions font{config.font, config.font_size};
+    if (auto status = overlay.init(window.native_window(), window.native_context(), font);
+        !status) {
         log::error("{}", status.error().message);
         return 1;
     }

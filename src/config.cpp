@@ -23,6 +23,15 @@ bool parse_int(std::string_view text, int& out) {
     return ec == std::errc{} && stop == end;
 }
 
+// from_chars for floats is missing from libstdc++'s older shipping versions, so
+// this stays on strtof -- which needs the NUL-terminated copy.
+bool parse_float(std::string_view text, float& out) {
+    const std::string copy(text);
+    char* end = nullptr;
+    out = std::strtof(copy.c_str(), &end);
+    return end != copy.c_str() && *end == '\0';
+}
+
 // "1920x1080"
 bool parse_size(std::string_view text, int& width, int& height) {
     const auto x = text.find('x');
@@ -46,6 +55,7 @@ std::string usage(Mode mode) {
         "\n"
         "  --size WxH        {}\n"
         "{}"
+        "{}"
         "  --prompt TEXT     run one AI prompt against the shader\n"
         "  --no-vision       do not send screenshots to the model\n"
         "  --retries N       consecutive failures per request before asking\n"
@@ -60,7 +70,14 @@ std::string usage(Mode mode) {
         "  SLOPOMATIC_MODEL   / OPENAI_MODEL       model name\n",
         headless ? "headslop" : "slopomatic",
         headless ? "render size (default 1920x1080)" : "initial window size (default 1280x720)",
-        headless ? "  --time SECONDS    value of fTime for the rendered frame (default 1.0)\n" : "");
+        headless ? "  --time SECONDS    value of fTime for the rendered frame (default 1.0)\n" : "",
+        headless ? ""
+                 : "  --font PATH       TTF/OTF font for the overlay, and the way to get glyphs\n"
+                   "                    beyond ASCII. Named explicitly, it must load or the\n"
+                   "                    program stops. SLOPOMATIC_FONT sets the same thing.\n"
+                   "                    Default: a system font, else the built-in ASCII one.\n"
+                   "  --font-size N     overlay font size in points (default 16), multiplied by\n"
+                   "                    the display scale\n");
 }
 
 Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
@@ -78,6 +95,13 @@ Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
     config.api.url = env_first({"SLOPOMATIC_API_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE"});
     config.api.key = env_first({"SLOPOMATIC_API_KEY", "OPENAI_API_KEY"});
     config.api.model = env_first({"SLOPOMATIC_MODEL", "OPENAI_MODEL"});
+
+    // headslop has no overlay, so it must not inherit a font from the
+    // environment shared with the windowed binary. --font wins over this.
+    if (mode == Mode::Windowed) {
+        if (const std::string_view font = env_first({"SLOPOMATIC_FONT"}); !font.empty())
+            config.font = std::filesystem::path(font);
+    }
 
     bool have_shader = false;
     bool no_more_options = false;
@@ -108,10 +132,22 @@ Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
             if (mode != Mode::Headless) return fail("--time is only available in headslop");
             auto value = value_for(arg);
             if (!value) return std::unexpected(value.error());
-            const std::string text(*value);
-            char* end = nullptr;
-            config.time = std::strtof(text.c_str(), &end);
-            if (end == text.c_str() || *end != '\0') return fail("bad --time '{}'", text);
+            if (!parse_float(*value, config.time)) return fail("bad --time '{}'", *value);
+        } else if (!no_more_options && arg == "--font") {
+            if (mode != Mode::Windowed) return fail("--font is only available in slopomatic");
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            if (value->empty()) return fail("--font needs a path");
+            config.font = std::filesystem::path(*value);
+        } else if (!no_more_options && arg == "--font-size") {
+            if (mode != Mode::Windowed) return fail("--font-size is only available in slopomatic");
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            // The upper bound is arbitrary, but it is what stops "inf" and a
+            // stray zero-count from reaching the atlas as a bake size.
+            if (!parse_float(*value, config.font_size) ||
+                !(config.font_size > 0.0f && config.font_size <= 256.0f))
+                return fail("bad --font-size '{}', expected a number in (0, 256]", *value);
         } else if (!no_more_options && arg == "--retries") {
             auto value = value_for(arg);
             if (!value) return std::unexpected(value.error());

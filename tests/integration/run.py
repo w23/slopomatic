@@ -574,6 +574,58 @@ def windowed_turn():
 
 
 @scenario
+def windowed_font():
+    """A font asked for by name must load. Drawing something else instead is the
+    one outcome nobody asked for, so it is a startup failure -- while a font
+    nobody named is best-effort and falls back quietly."""
+    path = shader(name="font.glsl")
+    env = {"SDL_VIDEODRIVER": "offscreen"}
+    absent = os.path.join(WORK, "no-such.ttf")
+    junk = os.path.join(WORK, "junk.ttf")
+    with open(junk, "w") as handle:
+        handle.write("this is not a font, and must not reach ImGui's own assert")
+
+    cases = [
+        (["--font", absent], None),          # not there at all
+        (["--font", junk], None),            # there, but not a font
+        ([], {"SLOPOMATIC_FONT": absent}),   # the environment makes the same promise
+    ]
+    for args, extra in cases:
+        done = run(["--size", "64x36", *args, path], env={**env, **(extra or {})}, timeout=60)
+        output = done.stdout + done.stderr
+        if "No available video device" in output:
+            print("no usable video driver here", file=sys.stderr)
+            sys.exit(SKIP)
+        check(done.returncode == 1, f"{args}{extra or ''}: expected exit 1, got "
+                                    f"{done.returncode}: {output[-300:]}")
+        check("cannot load font" in output, f"{args}{extra or ''}: no reason given: "
+                                            f"{output[-300:]}")
+
+    # And a real one is picked up and reported. Skipped where there is no font
+    # to point at, which is a plausible state for a build container.
+    real = next((os.path.join(root, name)
+                 for root, _, names in os.walk("/usr/share/fonts")
+                 for name in sorted(names) if name.lower().endswith((".ttf", ".otf"))), None)
+    if real is None:
+        return
+
+    child = subprocess.Popen([BINARY, "--size", "64x36", "--font", real, "--font-size", "24",
+                              path],
+                             env={**os.environ, **env}, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    time.sleep(2.0)
+    if child.poll() is not None:
+        raise Failure(f"exited early with a usable font: {(child.stderr.read() or '')[-300:]}")
+    child.send_signal(signal.SIGTERM)
+    try:
+        _, err = child.communicate(timeout=15)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        raise Failure("window did not close within 15s of SIGTERM")
+    check(f"overlay font: {real}" in err, f"did not report the font it loaded: {err[-300:]}")
+
+
+@scenario
 def cancel_windowed():
     # slopomatic never exits on its own, so availability cannot be smoke-tested
     # by running it: _cancel detects a missing video driver from an early exit.

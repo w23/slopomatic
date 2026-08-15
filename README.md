@@ -106,13 +106,13 @@ the agent tests use a fake transport in-process, and the integration tests run a
 OpenAI-compatible endpoint on an ephemeral local port. Every test carries its own timeout,
 so a hang fails the suite rather than blocking it.
 
-- **Unit** (74 cases) — shader store, config and env precedence, base64, image downscale,
-  the chat wire format and stream parser, tool dispatch, the transcript model, and the
-  whole agent turn loop against a scripted fake transport.
-- **Integration** (17 cases) — rendering and PNG orientation, compiler line numbers, the
-  CLI exit-code matrix, and full agent turns over real SSE, including repair of a broken
-  shader, retry and cancellation behaviour, and a turn driven through the windowed
-  binary.
+- **Unit** (81 cases) — shader store, config and env precedence, base64, image downscale,
+  the font search, the chat wire format and stream parser, tool dispatch, the transcript
+  model, and the whole agent turn loop against a scripted fake transport.
+- **Integration** (17 cases, plus 3 windowed) — rendering and PNG orientation, compiler
+  line numbers, the CLI exit-code matrix, and full agent turns over real SSE, including
+  repair of a broken shader, retry and cancellation behaviour, and turns driven through
+  the windowed binary.
 
 Leak detection is on everywhere; the driver's own allocations are suppressed by module in
 `tests/lsan.supp` rather than by disabling detection.
@@ -140,6 +140,28 @@ while the model works.
 
 Shortcuts are function keys because the input box holds focus nearly all the time, so a
 printable key would only ever be typed into it.
+
+### The overlay font
+
+By default `slopomatic` looks for a monospace system font (DejaVu Sans Mono, Noto Sans
+Mono, Liberation Mono, Consolas…) and uses the first one it finds, so Cyrillic, Greek and
+box drawing render out of the box. Nothing found means the font built into ImGui, which
+covers ASCII only — you get a warning saying so.
+
+```sh
+./build/slopomatic --font ~/fonts/IosevkaTerm-Regular.ttf --font-size 20 shader.glsl
+export SLOPOMATIC_FONT=/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf
+```
+
+`--font` beats `SLOPOMATIC_FONT`, which beats the automatic search. A font asked for by
+name is not best-effort: if it will not load, `slopomatic` says so and exits, rather than
+drawing with something else. `--font-size` is in points (default 16) and is multiplied by
+the display scale.
+
+Any TTF/OTF works, including collections. Glyphs are rasterised as they are needed, so
+there is no range to declare and no atlas to size up front: whatever the file covers —
+CJK included — renders. What the file does not cover shows as the font's own missing-glyph
+box. Text input is UTF-8 throughout, so non-ASCII prompts can be typed as well as read.
 
 stderr always carries the complete transcript — thinking included, nothing truncated —
 whatever the overlay is currently showing. Redirect it if you don't want the noise.
