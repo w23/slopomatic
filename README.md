@@ -177,12 +177,13 @@ the agent tests use a fake transport in-process, and the integration tests run a
 OpenAI-compatible endpoint on an ephemeral local port. Every test carries its own timeout,
 so a hang fails the suite rather than blocking it.
 
-- **Unit** (120 cases) — shader store, config and env precedence, base64, image downscale,
-  the font search, the chat wire format and stream parser, tool dispatch, the transcript
-  model, the `edit` diff rendering, and the whole agent turn loop against a scripted fake
-  transport.
-- **Integration** (21 cases, plus 3 windowed) — rendering and PNG orientation, compiler
-  line numbers, the CLI exit-code matrix, and full agent turns over real SSE, including
+- **Unit** (126 cases) — shader store, config and env precedence, base64, UTF-8 truncation,
+  image downscale, the font search, the chat wire format and stream parser, tool dispatch,
+  the transcript model, the `edit` diff rendering, and the whole agent turn loop against a
+  scripted fake transport.
+- **Integration** (23 cases, plus 3 windowed) — rendering and PNG orientation, compiler
+  line numbers, the CLI exit-code matrix, and full agent turns over real SSE, including a
+  tool call arriving one character at a time and a stream that dies half way through one,
   repair of a broken shader, retry and cancellation behaviour, and turns driven through
   the windowed binary.
 
@@ -241,6 +242,14 @@ floating on the render and `1` hides the shader completely. Only the background 
 the text is always drawn at full opacity, because a half-faded transcript over a moving
 shader is unreadable.
 
+A tool call is shown while it is still being typed, in a strip of its own just above the
+input: the tool's name the instant it is known, then its raw arguments as they arrive.
+Writing out a long `edit` is the longest silence in a turn, and this is what fills it.
+
+That strip is not the log. What is being typed can still be thrown away — a retried
+request, an interrupted one — so it only reaches the transcript once the call is actually
+being made. Nothing that did not happen is ever written above the line.
+
 stderr always carries the complete transcript — thinking included, nothing truncated —
 whatever the overlay is currently showing. Redirect it if you don't want the noise.
 
@@ -252,10 +261,22 @@ level, the model's thinking is dimmed, tool names are cyan, and a tool result is
 you actually came to read. The model's answer keeps the terminal's own colour: it is the
 one thing here that is not commentary.
 
-An `edit` call is shown as a diff rather than as its JSON arguments — `old_string` in red
-with a `-`, `new_string` in green with a `+`, one marker per line:
+Tool calls are echoed as they stream in, raw: the `-> name` header appears as soon as the
+model names the tool, and the arguments follow character by character, escapes and all.
+They are not JSON until the call ends — a fragment is whatever the server felt like
+sending — so there is nothing to prettify yet, and waiting for a whole call would mean
+watching nothing during the part that takes the longest.
+
+A log cannot go back and rewrite itself, so an abandoned response says so on a line of its
+own rather than leaving arguments that never turned into a result.
+
+Once the call is complete it is printed a second time, in the form worth reading. For
+everything but `edit` that would be the same text twice, so nothing is repeated; an `edit`
+becomes a diff rather than JSON arguments — `old_string` in red with a `-`, `new_string`
+in green with a `+`, one marker per line:
 
 ```
+[inf] -> edit {"old_string": "vec3 col = vec3(1.0);", "new_string": "vec3 col = vec3(0.4, ...
 [inf] -> edit
       - vec3 col = vec3(1.0);
       + vec3 col = vec3(0.4, 0.1, 0.8);

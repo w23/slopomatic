@@ -28,6 +28,20 @@ struct TranscriptEntry {
     bool streaming = false;  // a line still being appended to
 };
 
+// A tool call the model is typing right now: it exists between the first
+// fragment of its arguments and the finished call being dispatched, and it is
+// deliberately kept out of `entries` -- a response can still be thrown away,
+// and the log is for what happened, not for what was nearly asked for.
+//
+// `arguments` is the raw JSON as it arrives, escapes and all: it is not valid
+// JSON until the call ends, and prettifying half a document is a bigger job
+// than it looks.
+struct PendingCall {
+    int index = 0;
+    std::string name;
+    std::string arguments;
+};
+
 class Transcript : public AgentEventSink {
 public:
     // ---- render thread ----
@@ -37,6 +51,10 @@ public:
     void add_error(std::string text);
 
     const std::vector<TranscriptEntry>& entries() const { return entries_; }
+
+    // Calls still being streamed, in the order they were first seen. Empty
+    // whenever the model is not composing a call.
+    const std::vector<PendingCall>& pending() const { return pending_; }
 
     // True between submitting a prompt and the turn ending. Sending is
     // disabled while it holds.
@@ -55,6 +73,7 @@ private:
     void touch() { ++revision_; }
 
     std::vector<TranscriptEntry> entries_;
+    std::vector<PendingCall> pending_;
     std::string status_;
     bool busy_ = false;
     uint64_t revision_ = 0;

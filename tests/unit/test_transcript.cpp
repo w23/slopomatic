@@ -18,6 +18,10 @@ AgentEvent tool_result(std::string name, bool ok) {
 AgentEvent turn_end() {
     return AgentEvent{AgentEvent::Kind::TurnEnd, {}, {}, true};
 }
+AgentEvent call_delta(int index, std::string name, std::string fragment) {
+    return AgentEvent{AgentEvent::Kind::ToolCallDelta, std::move(name), std::move(fragment), true,
+                      index};
+}
 
 }  // namespace
 
@@ -232,6 +236,60 @@ TEST_CASE("a notice is kept, and is not an error") {
     CHECK_FALSE(transcript.entries()[0].streaming);  // the notice closed the line
     CHECK(transcript.entries()[1].kind == TranscriptEntry::Kind::Notice);
     CHECK(transcript.entries()[1].ok);
+}
+
+TEST_CASE("a call being typed is shown apart from the log, and never enters it") {
+    Transcript transcript;
+    transcript.render(delta("Let me fix that."));
+    transcript.render(call_delta(0, "edit", ""));
+
+    REQUIRE(transcript.pending().size() == 1);
+    CHECK(transcript.pending()[0].name == "edit");
+    CHECK(transcript.pending()[0].arguments.empty());
+    // Named before a single argument has arrived: that is the point of it.
+    CHECK(transcript.status() == "editing the shader");
+    // One entry, and it is the model's own line, closed by the call starting.
+    REQUIRE(transcript.entries().size() == 1);
+    CHECK_FALSE(transcript.entries()[0].streaming);
+
+    transcript.render(call_delta(0, "edit", R"({"old_st)"));
+    transcript.render(call_delta(0, "edit", R"(ring":"a"})"));
+    CHECK(transcript.pending()[0].arguments == R"({"old_string":"a"})");
+    CHECK(transcript.entries().size() == 1);
+
+    SUBCASE("the finished call takes over, and the strip empties") {
+        transcript.render(AgentEvent{AgentEvent::Kind::ToolCall, "edit",
+                                     R"({"old_string":"a"})", true, 0});
+        CHECK(transcript.pending().empty());
+        REQUIRE(transcript.entries().size() == 2);
+        CHECK(transcript.entries()[1].kind == TranscriptEntry::Kind::Tool);
+        CHECK(transcript.entries()[1].text == "...");
+    }
+
+    SUBCASE("an abandoned response leaves nothing behind") {
+        transcript.render(AgentEvent{AgentEvent::Kind::StreamReset, {}, {}, true});
+        CHECK(transcript.pending().empty());
+        CHECK(transcript.status().empty());
+        CHECK(transcript.entries().size() == 1);  // the log never heard about it
+    }
+
+    SUBCASE("a turn that ends mid-call clears it too") {
+        transcript.render(turn_end());
+        CHECK(transcript.pending().empty());
+    }
+}
+
+TEST_CASE("calls being typed in parallel are kept apart by index") {
+    Transcript transcript;
+    transcript.render(call_delta(0, "read", "{"));
+    transcript.render(call_delta(1, "compile", "{"));
+    transcript.render(call_delta(0, "read", "}"));
+
+    REQUIRE(transcript.pending().size() == 2);
+    CHECK(transcript.pending()[0].name == "read");
+    CHECK(transcript.pending()[0].arguments == "{}");
+    CHECK(transcript.pending()[1].name == "compile");
+    CHECK(transcript.pending()[1].arguments == "{");
 }
 
 TEST_CASE("tool entries keep the full arguments and result for the verbose view") {

@@ -183,6 +183,14 @@ Result<Reply> Agent::request_completion() {
             [this, &thinking](std::string_view delta) {
                 thinking = true;
                 observer_.post({AgentEvent::Kind::ReasoningDelta, {}, std::string(delta)});
+            },
+            [this](size_t index, std::string_view name, std::string_view fragment) {
+                // Published as it arrives, and nothing is done with it: the call
+                // is dispatched from the finished reply, below. A display that
+                // shows this is showing something that may still be abandoned,
+                // which is what StreamReset is for.
+                observer_.post({AgentEvent::Kind::ToolCallDelta, std::string(name),
+                                std::string(fragment), true, static_cast<int>(index)});
             });
         Status stream_status;
 
@@ -219,6 +227,10 @@ Result<Reply> Agent::request_completion() {
             }
             if (attempts > options_.max_retries) attempts = 0;  // fresh budget
 
+            // This attempt is being thrown away and asked again from the top, so
+            // whatever it had begun to stream is not going to happen -- and, if
+            // the next attempt goes better, will arrive a second time.
+            observer_.post({AgentEvent::Kind::StreamReset, {}, {}});
             observer_.post({AgentEvent::Kind::Error, {},
                             std::format("request failed ({}), retrying in {}s", what,
                                         options_.retry_delay_seconds)});
@@ -268,6 +280,10 @@ Status Agent::run_turn(std::string user_text) {
             // move is to drop the response and ask again, saying so. What was
             // thought is lost either way: reasoning never enters the history.
             ++interruptions;
+            // Interrupting is only allowed while nothing but thinking has
+            // arrived, so there should be no half-typed call to drop -- but the
+            // response is being abandoned, and saying so costs one event.
+            observer_.post({AgentEvent::Kind::StreamReset, {}, {}});
             observer_.post(
                 {AgentEvent::Kind::Notice, {},
                  std::format("thought for over {}s without answering; asking again",
@@ -311,9 +327,16 @@ Status Agent::run_turn(std::string user_text) {
             break;
         }
 
-        for (const auto& call : reply->tool_calls) {
+        for (size_t at = 0; at < reply->tool_calls.size(); ++at) {
+            const ToolCall& call = reply->tool_calls[at];
             if (cancelled()) break;  // the render thread is going away; do no more GL work
-            observer_.post({AgentEvent::Kind::ToolCall, call.name, call.arguments});
+            // The index is how a display pairs this with the fragments it has
+            // already shown. It is the position in the finished reply rather
+            // than the wire's own index, which differ only if the model sent a
+            // call with arguments and no name -- one that is dropped here, and
+            // was never announced while it streamed either.
+            observer_.post({AgentEvent::Kind::ToolCall, call.name, call.arguments, true,
+                            static_cast<int>(at)});
             ToolOutcome outcome =
                 dispatch_tool(call.name, call.arguments, store_, render_, tool_options_);
 

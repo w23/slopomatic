@@ -680,6 +680,45 @@ formatting, so which calls truncate depends on whether a prefix was prepended. T
 runs past 3 KB in seconds, which is what made the overlay disagree with stderr. Prefixes
 are drawn as their own item and the text through `TextUnformatted(begin, end)`.
 
+### Tool calls while they are being typed
+
+Tool calls stream like everything else: the wire sends `tool_calls` fragments carrying an
+index, a name and pieces of `arguments` split wherever the tokeniser landed. `StreamParser`
+always stitched those back together; what it now also does is report each piece as it
+arrives (`ToolDelta`), which turns the longest silence in a turn — a model writing out a
+forty-line `edit` — into something visible.
+
+Two rules make that safe to show.
+
+**Nothing is announced before its name.** A fragment of arguments with no idea which tool
+they belong to is nothing a display can label, so the parser holds it and delivers it with
+the announcement. That keeps the "which tool is it calling" decision in one place rather
+than in every sink.
+
+**What is shown may still not happen.** A response can be abandoned — a retried request, a
+thinking interruption, a cancel — and a retried request replays the same call from the
+start. So a streamed call is never written where it cannot be taken back:
+
+- the **overlay** keeps it in a strip above the input, not in the transcript. `ToolCall`,
+  which the agent posts as it dispatches, is what puts it in the log. `StreamReset` and
+  `TurnEnd` empty the strip, and since it never reached the entries there is nothing to
+  undo.
+- **stderr** cannot rewrite what it printed, so it says so instead: `StreamReset` prints a
+  line saying the call above was never made. The completed call then prints only what the
+  echo could not — the `edit` diff — rather than the same text twice.
+
+`AgentEvent::index` is what pairs a finished call with the fragments already shown; it is
+the position in the finished reply, and `-1` for a call the agent made on its own behalf
+(the automatic compile), which was never streamed and so prints in full.
+
+The thinking budget cannot collide with any of this: it only fires while nothing but
+reasoning has arrived, and the first tool-call fragment is exactly what ends that.
+
+Chunk boundaries are the other hazard, and it is one-sided. A character split across two
+writes reassembles in a terminal, so stderr echoes raw bytes; ImGui draws the leftover as
+a replacement glyph that flickers away next frame, so the overlay trims to whole
+characters (`util/utf8`) before drawing — at both ends, because it shows the tail.
+
 ### Turn model
 
 The agent thread becomes long-lived: it blocks waiting for prompts instead of being

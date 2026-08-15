@@ -124,6 +124,19 @@ class MockAPI:
                 })
 
                 plan = outer.script(index)
+                if isinstance(plan, tuple) and plan[0] == "truncated":
+                    # A response that promises more body than it sends and then
+                    # hangs up. curl calls that a transport failure, which is
+                    # what a connection dying mid-tool-call looks like here.
+                    body = b"".join(sse(chunk) for chunk in plan[1])
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", str(len(body) + 100000))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 if isinstance(plan, tuple):
                     _, code, text = plan
                     payload = text.encode()
@@ -589,6 +602,79 @@ def agent_non_streaming():
                    env={"SLOPOMATIC_API_URL": api.url})
         check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
         check("whole body reply" in done.stderr, "non-streaming fallback did not parse")
+
+
+@scenario
+def agent_call_streams():
+    """A tool call reaches the log while it is still being typed, and its
+    readable form lands once it is whole."""
+    path = shader("0.0, 0.0, 1.0", name="stream.glsl")
+    arguments = '{"old_string": "0.0, 0.0, 1.0", "new_string": "1.0, 0.5, 0.0"}'
+
+    def script(n):
+        if n == 0:
+            chunks = [delta({"tool_calls": [{"index": 0, "id": "e1", "type": "function",
+                                             "function": {"name": "edit", "arguments": ""}}]})]
+            # One character per chunk: the point is that the pieces are not
+            # JSON on their own, and the log has to cope with that.
+            chunks += [delta({"tool_calls": [{"index": 0,
+                                              "function": {"arguments": piece}}]})
+                       for piece in arguments]
+            return chunks + [delta({}, "tool_calls")]
+        if n == 1:
+            return [call("compile", "{}")]
+        return [say("Orange now.")]
+
+    with MockAPI(script) as api:
+        # NO_COLOR because this case matches on the text: a developer with
+        # FORCE_COLOR set would otherwise get an escape sequence per fragment,
+        # which is fine to look at and impossible to grep.
+        done = run(["--size", "16x16", "--prompt", "make it orange", path],
+                   env={"SLOPOMATIC_API_URL": api.url, "NO_COLOR": "1"})
+
+    check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
+    # The arguments as they streamed, escapes and all...
+    check(f"-> edit {arguments}" in done.stderr, "the call was not echoed as it arrived")
+    # ...and the diff, once there was a whole call to make one from.
+    check("- 0.0, 0.0, 1.0" in done.stderr and "+ 1.0, 0.5, 0.0" in done.stderr,
+          "the finished edit was not shown as a diff")
+    check(done.stderr.count("-> edit") == 2, "expected the echo and the diff, and no more")
+    check("1.0, 0.5, 0.0" in open(path).read(), "the edit did not apply")
+
+
+@scenario
+def agent_call_abandoned():
+    """A stream that dies half way through a tool call: the log says the call
+    was never made, and the retry replays it from the start."""
+    path = shader("0.0, 0.0, 1.0", name="abandon.glsl")
+    arguments = '{"old_string": "0.0, 0.0, 1.0", "new_string": "1.0, 0.5, 0.0"}'
+
+    def edit_chunks():
+        chunks = [delta({"tool_calls": [{"index": 0, "id": "e1", "type": "function",
+                                         "function": {"name": "edit", "arguments": ""}}]})]
+        return chunks + [delta({"tool_calls": [{"index": 0,
+                                                "function": {"arguments": arguments[at:at + 6]}}]})
+                         for at in range(0, len(arguments), 6)]
+
+    def script(n):
+        if n == 0:
+            return ("truncated", edit_chunks()[:5])  # cut off mid-arguments
+        if n == 1:
+            return edit_chunks() + [delta({}, "tool_calls")]
+        if n == 2:
+            return [call("compile", "{}")]
+        return [say("Orange now.")]
+
+    with MockAPI(script) as api:
+        done = run(["--size", "16x16", "--prompt", "make it orange", path],
+                   env={"SLOPOMATIC_API_URL": api.url, "NO_COLOR": "1"})
+
+    check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
+    check(len(api.seen) >= 4, f"the request was not retried, saw {len(api.seen)}")
+    check("never made" in done.stderr, "an abandoned call was left looking like a real one")
+    # The half echo, the whole one after the retry, and the diff.
+    check(done.stderr.count("-> edit") == 3, f"unexpected edit lines:\n{done.stderr[-600:]}")
+    check("1.0, 0.5, 0.0" in open(path).read(), "the replayed edit did not apply")
 
 
 @scenario

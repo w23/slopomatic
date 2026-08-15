@@ -65,6 +65,7 @@ add_library(slop_util STATIC
   src/util/image.cpp
   src/util/png.cpp
   src/util/base64.cpp
+  src/util/utf8.cpp
   src/util/cancel.cpp)
 target_include_directories(slop_util PUBLIC src)
 target_link_libraries(slop_util PUBLIC slop_flags PRIVATE stb)

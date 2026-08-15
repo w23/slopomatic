@@ -92,6 +92,8 @@ set(SLOP_IT_CASES
   agent_http_400        # fails fast, writes nothing
   agent_retry_503       # retries and recovers
   agent_non_streaming   # server ignoring stream:true
+  agent_call_streams    # a tool call echoed while it is still being typed
+  agent_call_abandoned  # ...and a stream that dies half way through one
   agent_retry_budget    # budget exhausted, declines, explains how to resume
   cancel_midstream)     # SIGTERM during a live stream
 

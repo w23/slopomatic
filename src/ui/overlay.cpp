@@ -10,6 +10,7 @@
 
 #include "util/font.hpp"
 #include "util/log.hpp"
+#include "util/utf8.hpp"
 
 namespace slop {
 namespace {
@@ -83,6 +84,29 @@ void draw_entry(const TranscriptEntry& entry, bool verbose) {
             ImGui::PopStyleColor();
             break;
     }
+}
+
+// How much of a growing call to keep on screen. The arguments of an edit run to
+// kilobytes and the strip is three lines tall, so the rest would be laid out
+// every frame only to be clipped.
+constexpr size_t kTypingTailBytes = 400;
+
+// One call the model is still typing. Not a transcript entry: it is drawn in a
+// strip of its own above the input, and only the finished call reaches the log.
+void draw_typing(const PendingCall& call) {
+    ImGui::PushStyleColor(ImGuiCol_Text, kToolColour);
+    ImGui::TextUnformatted(("  " + call.name + " ").c_str());
+    ImGui::PopStyleColor();
+    ImGui::SameLine(0.0f, 0.0f);
+
+    // The tail rather than the head: the interesting end of something being
+    // typed is the end. Both cuts are made on character boundaries -- ImGui
+    // draws half a character as a replacement glyph.
+    const std::string_view tail =
+        utf8_drop_partial_tail(utf8_tail(call.arguments, kTypingTailBytes));
+    ImGui::PushStyleColor(ImGuiCol_Text, kHintColour);
+    draw_wrapped(nullptr, tail);
+    ImGui::PopStyleColor();
 }
 
 // ImGui 1.92 bakes glyphs on demand instead of from a fixed range list, so a
@@ -221,7 +245,16 @@ std::string Overlay::draw(const Transcript& transcript, bool busy, int width, in
 
         if (ImGui::Begin("slopomatic", nullptr, flags)) {
             const float input_height = ImGui::GetFrameHeightWithSpacing() * 2.0f;
-            if (ImGui::BeginChild("log", ImVec2(0.0f, -input_height))) {
+
+            // The strip for a call being typed is a fixed three lines: the
+            // arguments grow without limit, and a strip that grew with them
+            // would walk the log off the top of the screen.
+            const auto& typing = transcript.pending();
+            const float typing_lines = ImGui::GetTextLineHeightWithSpacing() * 3.0f;
+            const float typing_height =
+                typing.empty() ? 0.0f : typing_lines + ImGui::GetStyle().ItemSpacing.y * 2.0f;
+
+            if (ImGui::BeginChild("log", ImVec2(0.0f, -(input_height + typing_height)))) {
                 for (const auto& entry : transcript.entries()) draw_entry(entry, verbose_);
 
                 if (!transcript.status().empty()) {
@@ -237,6 +270,17 @@ std::string Overlay::draw(const Transcript& transcript, bool busy, int width, in
                 }
             }
             ImGui::EndChild();
+
+            if (!typing.empty()) {
+                ImGui::Separator();
+                if (ImGui::BeginChild("typing", ImVec2(0.0f, typing_lines))) {
+                    for (const auto& call : typing) draw_typing(call);
+                    // Unconditionally, every frame: this strip is a ticker, and
+                    // the newest characters are the whole point of it.
+                    ImGui::SetScrollHereY(1.0f);
+                }
+                ImGui::EndChild();
+            }
 
             ImGui::Separator();
 

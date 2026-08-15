@@ -8,6 +8,7 @@
 #include "util/base64.hpp"
 #include "util/cancel.hpp"
 #include "util/image.hpp"
+#include "util/utf8.hpp"
 
 using namespace slop;
 
@@ -108,4 +109,39 @@ TEST_CASE("sleep_or_cancel returns early once cancelled") {
 
     CHECK(cancelled);
     CHECK(elapsed < std::chrono::seconds(5));  // must not sit out the 30s
+}
+
+TEST_CASE("a chunk cut inside a character does not reach the renderer as half of one") {
+    const std::string cyrillic = "да";   // d0 b4 d0 b0
+    const std::string emoji = "\xF0\x9F\x8E\xA8";  // one four-byte sequence
+
+    CHECK(utf8_drop_partial_tail("plain ascii") == "plain ascii");
+    CHECK(utf8_drop_partial_tail("") == "");
+    CHECK(utf8_drop_partial_tail(cyrillic) == cyrillic);
+    CHECK(utf8_drop_partial_tail(emoji) == emoji);
+
+    // Every truncation of the emoji loses the whole of it, and nothing else.
+    CHECK(utf8_drop_partial_tail("ok" + emoji.substr(0, 1)) == "ok");
+    CHECK(utf8_drop_partial_tail("ok" + emoji.substr(0, 2)) == "ok");
+    CHECK(utf8_drop_partial_tail("ok" + emoji.substr(0, 3)) == "ok");
+    CHECK(utf8_drop_partial_tail(cyrillic.substr(0, 3)) == cyrillic.substr(0, 2));
+
+    // Nothing whole in view at all, and text that was never UTF-8.
+    CHECK(utf8_drop_partial_tail(emoji.substr(1, 2)) == "");
+    CHECK(utf8_drop_partial_tail("\xFF\xFF") == "\xFF\xFF");
+}
+
+TEST_CASE("the tail of a growing argument list starts on a character boundary") {
+    const std::string text = "abcdef";
+    CHECK(utf8_tail(text, 10) == "abcdef");
+    CHECK(utf8_tail(text, 6) == "abcdef");
+    CHECK(utf8_tail(text, 2) == "ef");
+    CHECK(utf8_tail(text, 0) == "");
+
+    // Cutting three bytes off "аб" (four bytes) would start mid-character; the
+    // leftover continuation byte is stepped over rather than drawn.
+    const std::string cyrillic = "аб";
+    CHECK(utf8_tail(cyrillic, 3) == "б");
+    CHECK(utf8_tail(cyrillic, 2) == "б");
+    CHECK(utf8_tail(cyrillic, 1) == "");
 }

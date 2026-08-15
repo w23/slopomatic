@@ -64,10 +64,21 @@ class StreamParser {
 public:
     using TextDelta = std::function<void(std::string_view)>;
 
+    // A tool call as it is being typed: the wire's index for the call, its name,
+    // and the piece of `arguments` that just arrived. Nothing is reported until
+    // the name is known -- a fragment of arguments with no idea which tool they
+    // belong to is nothing a display can use -- so the first notification for a
+    // call carries whatever arguments had already accumulated, and may be empty
+    // when the name arrived on its own. Fragments split wherever the server felt
+    // like it: mid-token, mid-escape, mid-character.
+    using ToolDelta =
+        std::function<void(size_t index, std::string_view name, std::string_view fragment)>;
+
     // Reasoning arrives under `reasoning_content` (llama.cpp, DeepSeek) or
     // `reasoning` (OpenRouter and friends); both are accepted. It is surfaced
     // for display and deliberately not kept in the history.
-    explicit StreamParser(TextDelta on_text_delta, TextDelta on_reasoning_delta = {});
+    explicit StreamParser(TextDelta on_text_delta, TextDelta on_reasoning_delta = {},
+                          ToolDelta on_tool_delta = {});
 
     // One SSE `data:` payload. Returns an error if the chunk carried an API
     // error object rather than a completion.
@@ -85,8 +96,10 @@ public:
 private:
     TextDelta on_text_delta_;
     TextDelta on_reasoning_delta_;
+    ToolDelta on_tool_delta_;
     Reply reply_;
     std::vector<ToolCall> partial_;  // indexed by the wire's tool_call index
+    std::vector<char> announced_;    // ...and whether its name has been reported
     bool done_ = false;
 };
 

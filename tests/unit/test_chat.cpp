@@ -159,6 +159,95 @@ TEST_CASE("StreamParser stitches tool call arguments split across chunks") {
     CHECK(reply.finish_reason == "tool_calls");
 }
 
+TEST_CASE("StreamParser reports tool call fragments as they arrive") {
+    struct Fragment {
+        size_t index;
+        std::string name;
+        std::string text;
+    };
+    std::vector<Fragment> seen;
+    StreamParser parser([](std::string_view) {}, {},
+                        [&](size_t index, std::string_view name, std::string_view fragment) {
+                            seen.push_back({index, std::string(name), std::string(fragment)});
+                        });
+
+    SUBCASE("the name comes first, and then the arguments piece by piece") {
+        parser.feed(chunk({{"tool_calls", json::array({{{"index", 0},
+                                                        {"id", "call_a"},
+                                                        {"function", {{"name", "edit"}}}}})}}));
+        parser.feed(chunk({{"tool_calls", json::array({{{"index", 0},
+                                                        {"function", {{"arguments", R"({"old_st)"}}}}})}}));
+        parser.feed(chunk({{"tool_calls", json::array({{{"index", 0},
+                                                        {"function", {{"arguments", R"(ring":"a"})"}}}}})}}));
+
+        REQUIRE(seen.size() == 3);
+        // The first says only "it is calling edit", which is the moment a
+        // display has been waiting for.
+        CHECK(seen[0].name == "edit");
+        CHECK(seen[0].text.empty());
+        CHECK(seen[1].text == R"({"old_st)");
+        CHECK(seen[2].text == R"(ring":"a"})");
+    }
+
+    SUBCASE("arguments that arrive before the name are held until it does") {
+        parser.feed(chunk({{"tool_calls", json::array({{{"index", 0},
+                                                        {"function", {{"arguments", R"({"a")"}}}}})}}));
+        CHECK(seen.empty());  // nothing a display could label
+
+        parser.feed(chunk({{"tool_calls", json::array({{{"index", 0},
+                                                        {"function", {{"name", "read"},
+                                                                      {"arguments", ":1}"}}}}})}}));
+        REQUIRE(seen.size() == 1);
+        CHECK(seen[0].name == "read");
+        CHECK(seen[0].text == R"({"a":1})");  // everything so far, in one go
+    }
+
+    SUBCASE("a chunk repeating only the id says nothing") {
+        parser.feed(chunk({{"tool_calls", json::array({{{"index", 0},
+                                                        {"function", {{"name", "compile"},
+                                                                      {"arguments", "{}"}}}}})}}));
+        parser.feed(chunk({{"tool_calls", json::array({{{"index", 0}, {"id", "call_b"}}})}}));
+        CHECK(seen.size() == 1);
+    }
+
+    SUBCASE("parallel calls stay apart") {
+        parser.feed(chunk({{"tool_calls", json::array({
+            {{"index", 0}, {"function", {{"name", "read"}, {"arguments", "{}"}}}},
+            {{"index", 1}, {"function", {{"name", "compile"}, {"arguments", "{"}}}}})}}));
+        parser.feed(chunk({{"tool_calls", json::array({
+            {{"index", 1}, {"function", {{"arguments", "}"}}}}})}}));
+
+        REQUIRE(seen.size() == 3);
+        CHECK(seen[0].index == 0);
+        CHECK(seen[1].index == 1);
+        CHECK(seen[2].index == 1);
+        CHECK(seen[2].text == "}");
+    }
+}
+
+TEST_CASE("a whole reply in one body reports no fragments") {
+    // The non-streaming fallback has nothing to watch: the display has to cope
+    // with a tool call that appears finished, with nothing before it.
+    const std::string body =
+        json{{"choices",
+              json::array({{{"index", 0},
+                            {"finish_reason", "tool_calls"},
+                            {"message",
+                             {{"role", "assistant"},
+                              {"content", nullptr},
+                              {"tool_calls",
+                               json::array({{{"id", "c1"},
+                                             {"type", "function"},
+                                             {"function", {{"name", "compile"},
+                                                           {"arguments", "{}"}}}}})}}}}})}}
+            .dump();
+
+    const auto reply = parse_non_streaming(body);
+    REQUIRE(reply.has_value());
+    REQUIRE(reply->tool_calls.size() == 1);
+    CHECK(reply->tool_calls[0].name == "compile");
+}
+
 TEST_CASE("StreamParser keeps parallel tool calls apart by index") {
     StreamParser parser([](std::string_view) {});
     parser.feed(chunk({{"tool_calls", json::array({

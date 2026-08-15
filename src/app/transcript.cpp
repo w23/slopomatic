@@ -1,6 +1,7 @@
 #include "app/transcript.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -84,8 +85,32 @@ void Transcript::render(const AgentEvent& event) {
             break;
         }
 
+        case AgentEvent::Kind::ToolCallDelta: {
+            auto found = std::find_if(pending_.begin(), pending_.end(),
+                                      [&](const PendingCall& call) {
+                                          return call.index == event.index;
+                                      });
+            if (found == pending_.end()) {
+                // It has stopped talking and started working, so whatever line
+                // was in flight is finished, trailing newlines and all.
+                close_lines();
+                pending_.push_back(PendingCall{event.index, event.name, {}});
+                found = std::prev(pending_.end());
+            }
+            if (!event.name.empty()) found->name = event.name;
+            found->arguments += event.text;
+            // Named the moment the call starts rather than when it ends, which
+            // is the whole point: writing out a long edit is exactly the stretch
+            // that used to look like nothing happening.
+            status_ = status_for(found->name);
+            break;
+        }
+
         case AgentEvent::Kind::ToolCall:
             close_lines();
+            // The response is complete, so nothing is being typed any more:
+            // every call it holds is now in the log, this one first.
+            pending_.clear();
             entries_.push_back(TranscriptEntry{TranscriptEntry::Kind::Tool, event.name, "...",
                                                event.text, true, false});
             status_ = status_for(event.name);
@@ -105,6 +130,13 @@ void Transcript::render(const AgentEvent& event) {
                 }
                 break;
             }
+            status_.clear();
+            break;
+
+        case AgentEvent::Kind::StreamReset:
+            // Whatever was being typed is not going to happen. It never reached
+            // the entries, so dropping it is the whole of undoing it.
+            pending_.clear();
             status_.clear();
             break;
 
@@ -132,6 +164,9 @@ void Transcript::render(const AgentEvent& event) {
 
         case AgentEvent::Kind::TurnEnd:
             close_lines();
+            // The backstop for every way a turn can end mid-response: cancelled,
+            // failed, or given up on. Nothing is left typing on screen.
+            pending_.clear();
             status_.clear();
             busy_ = false;
             break;
