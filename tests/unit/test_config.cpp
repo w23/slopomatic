@@ -99,6 +99,29 @@ TEST_CASE("--max-iterations takes a non-negative integer, 0 meaning no limit") {
     CHECK_FALSE(parse(Mode::Headless, {"--max-iterations"}).has_value());
 }
 
+TEST_CASE("--max-edits and --max-edit-lines bound editing between compiles") {
+    clear_env();
+    auto bare = parse(Mode::Headless, {});
+    REQUIRE(bare.has_value());
+    CHECK(bare->config.max_edits_between_compiles == 3);
+    CHECK(bare->config.max_edit_lines_between_compiles == 20);
+
+    auto parsed = parse(Mode::Windowed, {"--max-edits", "1", "--max-edit-lines", "5"});
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->config.max_edits_between_compiles == 1);
+    CHECK(parsed->config.max_edit_lines_between_compiles == 5);
+
+    // 0 removes that half of the budget rather than forbidding edits.
+    auto unlimited = parse(Mode::Headless, {"--max-edits", "0", "--max-edit-lines", "0"});
+    REQUIRE(unlimited.has_value());
+    CHECK(unlimited->config.max_edits_between_compiles == 0);
+    CHECK(unlimited->config.max_edit_lines_between_compiles == 0);
+
+    CHECK_FALSE(parse(Mode::Headless, {"--max-edits", "-1"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--max-edits", "some"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--max-edit-lines"}).has_value());
+}
+
 TEST_CASE("--stall-timeout and --connect-timeout take non-negative seconds") {
     clear_env();
     auto bare = parse(Mode::Headless, {});

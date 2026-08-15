@@ -28,6 +28,14 @@ struct AgentOptions {
     // interactively, where the user can cancel, and a way to hang a batch run.
     int max_iterations = 256;
 
+    // How much editing may pile up before the shader is compiled. Whichever
+    // limit is reached first, the compile happens there and then and its output
+    // -- errors included -- comes back as part of the edit's own result. The
+    // model is not blocked from editing: it is stopped from editing blind.
+    // 0 on either removes that half of the budget.
+    int max_edits_between_compiles = 3;
+    int max_edit_lines_between_compiles = 20;
+
     // Consecutive failures tolerated per request, after which the user is asked
     // whether to keep going (AgentObserver::on_retry_exhausted). The budget is
     // per request and resets on every success, so a long turn survives repeated
@@ -61,6 +69,16 @@ public:
 private:
     Result<Reply> request_completion();
     void strip_images();
+
+    // Charges one finished tool call to the edit budget -- a compile refills
+    // it, an edit spends it -- and returns the sentence about what is left, or
+    // nothing when there is nothing to say.
+    std::string note_budget(const ToolCall& call, const ToolOutcome& outcome);
+    bool budget_spent() const;
+    // Compiles because the budget ran out rather than because the model asked.
+    // Publishes the call and its result like any other, and returns the text
+    // to fold into the tool result that triggered it.
+    std::string force_compile();
     bool cancelled() const { return cancel_ != nullptr && cancel_->cancelled(); }
 
     AgentOptions options_;
@@ -73,6 +91,8 @@ private:
     std::vector<Message> history_;
     ToolOptions tool_options_;  // declared before tools_, which is built from it
     std::vector<ToolSpec> tools_;
+    int edits_since_compile_ = 0;  // the budget, spent by edits and cleared by compiles
+    int lines_since_compile_ = 0;
 };
 
 }  // namespace slop

@@ -313,6 +313,28 @@ When the model ends its turn with edits made since the last successful compile, 
 message, not a fabricated assistant `tool_call` — strict endpoints reject the latter.)
 No cap on fix-up attempts yet; no automatic revert on repeated failure.
 
+### Edit budget
+
+Editing is bounded between compiles: `--max-edits N` (default 3) and `--max-edit-lines N`
+(default 20), either at `0` to remove that half. Reaching a limit does **not** refuse the
+edit — it compiles the shader there and then and folds the compiler's output into the
+result of the edit that spent the budget.
+
+The reason is not tidiness. A model that makes five edits and then compiles has written
+five changes it has never seen the effect of, and when the compile finally fails it cannot
+tell which one is at fault, so it starts guessing — and guessing is what produces the
+wholesale rewrites. Compiling early keeps every failure attached to the change that caused
+it. Each edit result also states what is left of the budget, so the model can compile
+before it is compiled for.
+
+Mechanically: tools report `ToolOutcome::lines_changed`, and the turn loop owns the
+counters and the policy — `tools.cpp` stays a stateless dispatcher. A compile refills the
+budget whether it succeeded or not, because seeing the compiler is the point. The forced
+compile publishes its own `ToolCall`/`ToolResult` events so it is visible as a call rather
+than as text inside someone else's, but in the history it has to ride inside the edit's
+tool message: the API allows one tool message per `tool_call_id`, and a forced compile has
+no id of its own.
+
 ### Logging
 
 Everything to stderr for now, including streamed model output in headless mode.

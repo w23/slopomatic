@@ -30,6 +30,11 @@ struct ToolOutcome {
     bool ok = false;
     std::string text;
     Image image;  // screenshot only; empty otherwise
+
+    // Lines of the shader this call changed, which is what the turn loop
+    // spends its edit budget on. Zero for anything that did not touch the
+    // source -- including `move`, which rearranges lines it does not rewrite.
+    int lines_changed = 0;
 };
 
 ToolOutcome dispatch_tool(std::string_view name, std::string_view arguments_json,

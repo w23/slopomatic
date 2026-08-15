@@ -117,7 +117,9 @@ class MockAPI:
                     "tools": [t["function"]["name"] for t in body.get("tools", [])],
                     "roles": roles,
                     "images": images,
-                    "last": str(body["messages"][-1].get("content"))[:160],
+                    # Long enough to hold a tool result plus whatever the edit
+                    # budget appended to it, which is what several cases check.
+                    "last": str(body["messages"][-1].get("content"))[:600],
                 })
 
                 plan = outer.script(index)
@@ -399,6 +401,34 @@ def agent_turn():
     check("Now it is yellow." in done.stderr, "assistant text never reached the sink")
     _, _, rows = read_png(png_for(path))
     check(rows[0][:3] == b"\xff\xff\x00", f"expected yellow, got {rows[0][:3]!r}")
+
+
+@scenario
+def agent_edit_budget():
+    """Editing past the budget compiles the shader without being asked, and the
+    result -- driver output and all -- comes back with the edit that spent it."""
+    path = shader("0.0, 0.0, 1.0", name="budget.glsl")
+
+    def script(n):
+        return {
+            0: [call("edit", json.dumps({"old_string": "0.0, 0.0, 1.0",
+                                         "new_string": "0.0, 1.0, 0.0"}))],
+            # The second edit is one too many, so the compile happens here.
+            1: [call("edit", json.dumps({"old_string": "0.0, 1.0, 0.0",
+                                         "new_string": "1.0, 0.0, 0.0"}))],
+        }.get(n, [say("Made it red.")])
+
+    with MockAPI(script) as api:
+        done = run(["--size", "16x16", "--max-edits", "2", "--prompt", "make it red", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
+        check(any("compiled for you" in s["last"] for s in api.seen),
+              "the forced compile never reached the model")
+        check(any("more edit(s)" in s["last"] for s in api.seen),
+              "the remaining budget was never reported")
+
+    # Saving is what compiling does, so the file proves it ran unasked.
+    check("1.0, 0.0, 0.0" in open(path).read(), "the forced compile did not save the shader")
 
 
 @scenario

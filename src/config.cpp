@@ -65,6 +65,12 @@ std::string usage(Mode mode) {
         "  --retries N       consecutive failures per request before asking\n"
         "                    whether to keep going (default 5; 0 fails at once).\n"
         "                    Asks on the terminal; in a pipe or CI it just fails.\n"
+        "  --max-edits N     edits allowed between compiles (default 3; 0 for no\n"
+        "                    limit). Reaching the limit compiles the shader and hands\n"
+        "                    the model the result, errors and all.\n"
+        "  --max-edit-lines N\n"
+        "                    changed lines allowed between compiles (default 20;\n"
+        "                    0 for no limit). The other half of the same budget.\n"
         "  --max-iterations N\n"
         "                    model turns per prompt before giving up (default 256).\n"
         "                    Only a stop for a runaway model; 0 means no limit.\n"
@@ -176,6 +182,18 @@ Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
             if (!value) return std::unexpected(value.error());
             if (!parse_int(*value, config.max_iterations) || config.max_iterations < 0)
                 return fail("bad --max-iterations '{}', expected a non-negative integer", *value);
+        } else if (!no_more_options && arg == "--max-edits") {
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            if (!parse_int(*value, config.max_edits_between_compiles) ||
+                config.max_edits_between_compiles < 0)
+                return fail("bad --max-edits '{}', expected a non-negative integer", *value);
+        } else if (!no_more_options && arg == "--max-edit-lines") {
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            if (!parse_int(*value, config.max_edit_lines_between_compiles) ||
+                config.max_edit_lines_between_compiles < 0)
+                return fail("bad --max-edit-lines '{}', expected a non-negative integer", *value);
         } else if (!no_more_options && arg == "--stall-timeout") {
             auto value = value_for(arg);
             if (!value) return std::unexpected(value.error());

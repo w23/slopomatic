@@ -23,6 +23,8 @@ Result<AgentOptions> options_from(const Config& config) {
     options.allow_write = config.allow_write;
     options.max_retries = config.retries;
     options.max_iterations = config.max_iterations;
+    options.max_edits_between_compiles = config.max_edits_between_compiles;
+    options.max_edit_lines_between_compiles = config.max_edit_lines_between_compiles;
     options.stall_timeout_seconds = config.stall_timeout_seconds;
     options.connect_timeout_seconds = config.connect_timeout_seconds;
     return options;

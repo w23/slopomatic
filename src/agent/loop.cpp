@@ -222,9 +222,22 @@ Status Agent::run_turn(std::string user_text) {
             observer_.post({AgentEvent::Kind::ToolCall, call.name, call.arguments});
             ToolOutcome outcome =
                 dispatch_tool(call.name, call.arguments, store_, render_, tool_options_);
+
+            // How much editing is left before a compile happens by itself.
+            // Part of the result the model reads, and of the line the user
+            // sees, because both need to know why the compile is coming.
+            if (const std::string note = note_budget(call, outcome); !note.empty())
+                outcome.text += "\n" + note;
             observer_.post({AgentEvent::Kind::ToolResult, call.name, outcome.text, outcome.ok});
 
-            history_.push_back(Message{Role::Tool, outcome.text, {}, call.id, {}});
+            std::string content = outcome.text;
+            // The forced compile is a tool call in its own right to everyone
+            // watching, so it posts its own events; the text is folded into
+            // this result because the API allows exactly one tool message per
+            // tool_call_id and there is no id to hang a second one from.
+            if (budget_spent() && !cancelled()) content += "\n" + force_compile();
+
+            history_.push_back(Message{Role::Tool, std::move(content), {}, call.id, {}});
 
             if (outcome.image.empty()) continue;
 
@@ -250,6 +263,58 @@ Status Agent::run_turn(std::string user_text) {
         return fail("gave up after {} iterations without the model finishing its turn",
                     options_.max_iterations);
     return {};
+}
+
+bool Agent::budget_spent() const {
+    const int max_edits = options_.max_edits_between_compiles;
+    const int max_lines = options_.max_edit_lines_between_compiles;
+    return (max_edits > 0 && edits_since_compile_ >= max_edits) ||
+           (max_lines > 0 && lines_since_compile_ >= max_lines);
+}
+
+std::string Agent::note_budget(const ToolCall& call, const ToolOutcome& outcome) {
+    // A compile is a compile whether or not it succeeded: the point of the
+    // budget is that the model sees compiler output before it edits further,
+    // and a failed compile is exactly that.
+    if (call.name == "compile") {
+        edits_since_compile_ = 0;
+        lines_since_compile_ = 0;
+        return {};
+    }
+    if (outcome.lines_changed <= 0) return {};  // read, screenshot, move, a failed edit
+
+    ++edits_since_compile_;
+    lines_since_compile_ += outcome.lines_changed;
+    if (budget_spent()) return {};  // the compile that follows says it better
+
+    const int max_edits = options_.max_edits_between_compiles;
+    const int max_lines = options_.max_edit_lines_between_compiles;
+    if (max_edits <= 0 && max_lines <= 0) return {};
+
+    // Both halves are named even when only one is capped, so that "which of
+    // these am I about to hit" never needs guessing.
+    std::string left = "Before this shader compiles by itself:";
+    if (max_edits > 0)
+        left += std::format(" {} more edit(s)", max_edits - edits_since_compile_);
+    if (max_edits > 0 && max_lines > 0) left += " or";
+    if (max_lines > 0)
+        left += std::format(" {} more changed line(s)", max_lines - lines_since_compile_);
+    return left + ". Compiling early is always allowed, and cheaper than guessing.";
+}
+
+std::string Agent::force_compile() {
+    const std::string reason =
+        std::format("{} edit(s) and {} changed line(s) since the last compile, which is the "
+                    "budget, so the shader was compiled for you:",
+                    edits_since_compile_, lines_since_compile_);
+
+    observer_.post({AgentEvent::Kind::ToolCall, "compile", "(automatic: the edit budget)"});
+    const ToolOutcome outcome = dispatch_tool("compile", "{}", store_, render_, tool_options_);
+    observer_.post({AgentEvent::Kind::ToolResult, "compile", outcome.text, outcome.ok});
+
+    edits_since_compile_ = 0;
+    lines_since_compile_ = 0;
+    return reason + "\n" + outcome.text;
 }
 
 void Agent::strip_images() {

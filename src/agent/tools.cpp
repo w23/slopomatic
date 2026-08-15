@@ -46,9 +46,17 @@ ToolOutcome run_edit(const json& args, ShaderStore& store) {
     auto replaced = store.replace(*old_text, *new_text, all);
     if (!replaced) return failure(replaced.error().message);
 
-    return success(std::format("replaced {} occurrence(s); the shader now has {} lines. "
-                               "Nothing is on screen until you call compile.",
-                               *replaced, count_lines(store.source())));
+    // The bigger of the two sides, once per occurrence: replacing one line
+    // with ten is a ten-line change, and so is the reverse.
+    const int touched =
+        *replaced * std::max({count_lines(*old_text), count_lines(*new_text), 1});
+
+    ToolOutcome outcome = success(std::format(
+        "replaced {} occurrence(s); the shader now has {} lines. "
+        "Nothing is on screen until you call compile.",
+        *replaced, count_lines(store.source())));
+    outcome.lines_changed = touched;
+    return outcome;
 }
 
 ToolOutcome run_write(const json& args, ShaderStore& store) {
@@ -56,9 +64,13 @@ ToolOutcome run_write(const json& args, ShaderStore& store) {
     if (!content) return failure(content.error().message);
 
     store.set_source(*content);
-    return success(std::format("shader replaced ({} lines). "
-                               "Nothing is on screen until you call compile.",
-                               count_lines(store.source())));
+    ToolOutcome outcome = success(std::format("shader replaced ({} lines). "
+                                              "Nothing is on screen until you call compile.",
+                                              count_lines(store.source())));
+    // A rewrite changes everything, by definition, so it spends the whole
+    // budget and is compiled straight away.
+    outcome.lines_changed = std::max(count_lines(store.source()), 1);
+    return outcome;
 }
 
 ToolOutcome run_compile(ShaderStore& store, RenderControl& render) {

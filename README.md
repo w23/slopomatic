@@ -45,6 +45,18 @@ were never in question. Called anyway, it answers with a refusal that points at 
 Screenshots are sent as downscaled PNGs and assume the model has vision. Pass
 `--no-vision` to withhold the tool entirely.
 
+### The edit budget
+
+Editing is bounded between compiles: `--max-edits N` (default 3) and `--max-edit-lines N`
+(default 20). Reaching either does not block the edit — it compiles the shader on the
+spot and hands the model the result, errors included, along with the edit that spent the
+budget. Every edit result also says how much is left, so the model can compile first.
+
+A model that edits five times before compiling has made five changes it has never seen
+the effect of, and when the compile fails it cannot tell which one broke things, so it
+starts rewriting. Compiling early keeps each failure next to its cause. Pass `0` to either
+flag to lift that half of the limit.
+
 ### When the endpoint misbehaves
 
 Transport failures, 408, 429 and 5xx are retried every 5 s; other 4xx (a bad key, a
@@ -126,10 +138,10 @@ the agent tests use a fake transport in-process, and the integration tests run a
 OpenAI-compatible endpoint on an ephemeral local port. Every test carries its own timeout,
 so a hang fails the suite rather than blocking it.
 
-- **Unit** (92 cases) — shader store, config and env precedence, base64, image downscale,
+- **Unit** (98 cases) — shader store, config and env precedence, base64, image downscale,
   the font search, the chat wire format and stream parser, tool dispatch, the transcript
   model, and the whole agent turn loop against a scripted fake transport.
-- **Integration** (18 cases, plus 3 windowed) — rendering and PNG orientation, compiler
+- **Integration** (19 cases, plus 3 windowed) — rendering and PNG orientation, compiler
   line numbers, the CLI exit-code matrix, and full agent turns over real SSE, including
   repair of a broken shader, retry and cancellation behaviour, and turns driven through
   the windowed binary.

@@ -52,6 +52,15 @@ struct Config {
     // kernel. A machine that is not there fails fast either way.
     int connect_timeout_seconds = 10;
 
+    // How much editing may accumulate before the shader is compiled anyway.
+    // Not a punishment: a model that edits five times and then compiles has
+    // written five changes it has never seen the consequences of, and when the
+    // compile finally fails it has no idea which one did it. Whichever limit
+    // is reached first triggers the compile, and its errors come back with the
+    // edit that spent the budget. 0 on either removes that half.
+    int max_edits_between_compiles = 3;
+    int max_edit_lines_between_compiles = 20;
+
     // Model turns (one API request plus its tool calls) allowed per prompt
     // before the turn is abandoned. Only a runaway stop, so it is set high
     // enough that an honest long task never meets it. 0 means no limit.

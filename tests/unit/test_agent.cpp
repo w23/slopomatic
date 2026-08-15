@@ -146,6 +146,154 @@ TEST_CASE("no nudge when the model made no edits") {
     CHECK(transport.requests.size() == 2);  // no extra round trip
 }
 
+namespace {
+
+// The text of the last tool message in the n-th request the agent sent.
+std::string last_tool_message(const ScriptedTransport& transport, size_t request) {
+    const auto bodies = sent(transport);
+    REQUIRE(bodies.size() > request);
+    std::string found;
+    for (const auto& message : bodies[request]["messages"])
+        if (message["role"] == "tool") found = message["content"].get<std::string>();
+    return found;
+}
+
+std::string edit_call(const char* id, const char* from, const char* to) {
+    return call_chunk(id, "edit",
+                      json{{"old_string", from}, {"new_string", to}}.dump());
+}
+
+}  // namespace
+
+TEST_CASE("the edit budget says what is left of it") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "a\nb\nc\nd\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    ScriptedTransport transport{{
+        Step::stream({edit_call("c1", "a", "A")}),
+        Step::stream({call_chunk("c2", "compile", "{}")}),
+        Step::stream({text_chunk("done")}),
+    }};
+
+    Agent agent(fast_options(), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("edit it").has_value());
+
+    // Sent to the model with the edit's own result, so it can choose to
+    // compile before the budget does it for it.
+    const std::string reported = last_tool_message(transport, 1);
+    CHECK(reported.find("2 more edit(s)") != std::string::npos);
+    CHECK(reported.find("19 more changed line(s)") != std::string::npos);
+    CHECK(render.compiles == 1);  // the model's own compile, not a forced one
+}
+
+TEST_CASE("running out of edits compiles the shader and hands back the result") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "a\nb\nc\nd\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    render.compile_log = "0:3(1): error: 'c' undeclared";
+    render.compile_ok = false;  // the errors are the whole point of compiling early
+    RecordingObserver observer;
+
+    ScriptedTransport transport{{
+        Step::stream({edit_call("c1", "a", "A")}),
+        Step::stream({edit_call("c2", "b", "B")}),
+        Step::stream({edit_call("c3", "c", "C")}),  // the third spends the budget
+        Step::stream({text_chunk("fixed")}),
+    }};
+
+    auto options = fast_options();
+    options.max_edits_between_compiles = 3;
+    options.max_iterations = 4;  // the shader stays broken, so bound the run
+    Agent agent(std::move(options), *store, render, observer, transport);
+    (void)agent.run_turn("edit it");
+
+    CHECK(render.compiles == 1);  // nobody asked for it; the budget did
+    const std::string reported = last_tool_message(transport, 3);
+    CHECK(reported.find("compiled for you") != std::string::npos);
+    CHECK(reported.find("0:3(1)") != std::string::npos);  // the driver's own words
+    // Visible as a call of its own, not hidden inside the edit.
+    CHECK(observer.count(AgentEvent::Kind::ToolCall) == 4);
+}
+
+TEST_CASE("one big edit spends the line half of the budget on its own") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "a\nb\nc\nd\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+
+    ScriptedTransport transport{{
+        Step::stream({edit_call("c1", "b", "1\n2\n3\n4\n5\n6")}),
+        Step::stream({text_chunk("done")}),
+    }};
+
+    auto options = fast_options();
+    options.max_edits_between_compiles = 0;  // only the line limit is in play
+    options.max_edit_lines_between_compiles = 5;
+    Agent agent(std::move(options), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("rewrite the middle").has_value());
+
+    CHECK(render.compiles == 1);
+    CHECK(last_tool_message(transport, 1).find("compiled for you") != std::string::npos);
+}
+
+TEST_CASE("both limits at zero means the model is trusted to compile when it likes") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "a\nb\nc\nd\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+
+    ScriptedTransport transport{{
+        Step::stream({edit_call("c1", "a", "A")}),
+        Step::stream({edit_call("c2", "b", "B")}),
+        Step::stream({edit_call("c3", "c", "C")}),
+        Step::stream({edit_call("c4", "d", "D")}),
+        Step::stream({call_chunk("c5", "compile", "{}")}),
+        Step::stream({text_chunk("done")}),
+    }};
+
+    auto options = fast_options();
+    options.max_edits_between_compiles = 0;
+    options.max_edit_lines_between_compiles = 0;
+    Agent agent(std::move(options), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("edit a lot").has_value());
+
+    CHECK(render.compiles == 1);
+    CHECK(last_tool_message(transport, 1).find("more edit(s)") == std::string::npos);
+}
+
+TEST_CASE("a compile refills the budget, whether or not it succeeded") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "a\nb\nc\nd\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    render.compile_ok = false;  // the model is mid-repair
+    RecordingObserver observer;
+
+    ScriptedTransport transport{{
+        Step::stream({edit_call("c1", "a", "A")}),
+        Step::stream({edit_call("c2", "b", "B")}),
+        Step::stream({call_chunk("c3", "compile", "{}")}),  // fails, but was still a look
+        Step::stream({edit_call("c4", "c", "C")}),
+        Step::stream({text_chunk("giving up")}),
+    }};
+
+    auto options = fast_options();
+    options.max_edits_between_compiles = 3;
+    options.max_iterations = 5;  // the shader never compiles here; bound the run
+    Agent agent(std::move(options), *store, render, observer, transport);
+    (void)agent.run_turn("edit it");
+
+    // Without the reset the fourth edit would have been the third since a
+    // compile and forced another one on the spot.
+    CHECK(render.compiles == 1);
+    CHECK(last_tool_message(transport, 4).find("2 more edit(s)") != std::string::npos);
+}
+
 TEST_CASE("a screenshot travels as an image on a following user message") {
     TempDir dir;
     auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
