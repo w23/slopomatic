@@ -108,12 +108,21 @@ anything.
 ### The size of one edit
 
 Separately, `--max-edit-size N` (default 20, `0` to lift it) is a hard limit on a single
-`edit`: write more lines than that in one call and the call is **refused**, with the
-shader untouched. The count is `new_string` alone, however many occurrences the edit
+`edit`: write more lines of code than that in one call and the call is **refused**, with
+the shader untouched. The count is `new_string` alone, however many occurrences the edit
 replaces — `replace_all` across thirty one-line matches is one line, not thirty, and
 replacing forty lines with three is a three-line edit. Only what is written counts:
 charging an edit for the text it deletes made tidying up impossible under any limit worth
 having.
+
+Lines that are nothing but a `//` comment (leading whitespace aside) are not counted at
+all, and the `edit` description says so. What the limit rations is code the compiler will
+see and the next step has to reason about; a comment is neither, and an edit that has to
+choose between explaining itself and fitting the budget will drop the explanation. A
+trailing `// ...` on a line of code is not free — that line is code. `/* */` is not
+understood, deliberately: recognising it means tracking whether the edit began inside a
+block that started outside it, and a wrong guess there silently changes what the limit
+means.
 
 This is the same disease as `write` in a smaller form: asked for one change, a model
 answers with a fifty-line block, and whatever breaks in it cannot be attributed to

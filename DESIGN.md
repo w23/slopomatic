@@ -478,6 +478,15 @@ limit. What is deleted costs nothing to write and nothing to review, so it is no
 for. A deletion therefore writes zero lines and can never be too big, and still counts as
 one edit against the compile budget, which counts changes made without seeing a compiler.
 
+Whole-line `//` comments are not counted either (`count_written_lines`), and the tool
+description says so — a model that believes its comments are charged for writes fewer of
+them, which is the opposite of what the limit is for. What is being rationed is code the
+compiler will see and the next step has to reason about. A trailing comment on a line of
+code is not free, because that line is code. `/* */` is knowingly not understood: doing it
+properly means tracking whether the edit began inside a block opened outside it, which is
+a parser, and guessing wrong would silently change what the limit means. Blank lines still
+count; they are formatting the next reader sees, and they cost nothing to leave in.
+
 The limit is written into the `edit` tool's own description (`tool_specs` builds the text
 from `ToolOptions::max_edit_size`), so a model reads the rule before it can break it.
 Teaching by refusal alone costs a full round trip, and models that discover the limit that

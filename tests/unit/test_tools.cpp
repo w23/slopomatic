@@ -150,6 +150,32 @@ TEST_CASE("an edit over the size limit is refused without changing anything") {
         CHECK(store->dirty());
     }
 
+    SUBCASE("whole-line comments are free") {
+        // Nine lines, four of them code: under a limit of five.
+        const auto outcome = dispatch_tool(
+            "edit",
+            R"({"old_string":"a","new_string":"// what this does\n1\n  // why\n2\n3\n// and\n4\n"})",
+            *store, render, limited);
+        CHECK(outcome.ok);
+        CHECK(outcome.lines_changed == 4);
+    }
+
+    SUBCASE("a comment after code is not free: it rides on a line that counts") {
+        const auto outcome = dispatch_tool(
+            "edit", R"({"old_string":"a","new_string":"1 // one\n2\n3\n4\n5\n6"})", *store,
+            render, limited);
+        CHECK_FALSE(outcome.ok);
+        CHECK(outcome.text.find("would write 6 lines of code") != std::string::npos);
+    }
+
+    SUBCASE("an edit that only adds comments still counts as one edit") {
+        const auto outcome = dispatch_tool(
+            "edit", R"({"old_string":"a","new_string":"// just explaining myself"})", *store,
+            render, limited);
+        CHECK(outcome.ok);
+        CHECK(outcome.lines_changed == 1);  // no code written, but the budget saw an edit
+    }
+
     SUBCASE("occurrences do not count towards the limit") {
         // replace_all over every line: five lines changed, one line per edit.
         store->set_source("q\nq\nq\nq\nq\n");
@@ -368,6 +394,9 @@ TEST_CASE("the edit tool tells the model the current size limit") {
 
     CHECK(edit_description({}).find("at most 20 lines") != std::string::npos);
     CHECK(edit_description({.max_edit_size = 7}).find("at most 7 lines") != std::string::npos);
+    // The exemption is worth stating: a model that thinks its comments are
+    // charged for writes fewer of them.
+    CHECK(edit_description({}).find("// comment do not count") != std::string::npos);
     // Nothing to promise when there is no limit, and a sentence about one would
     // be a lie the model would work around.
     CHECK(edit_description({.max_edit_size = 0}).find("at most") == std::string::npos);

@@ -537,8 +537,10 @@ def agent_edit_size_refused():
     its old contents, the model is told the size it may have, and the limit was
     in the tool description before it ever tried."""
     path = shader("0.0, 0.0, 1.0", name="bigedit.glsl")
-    # Four lines of new text against a limit of three.
-    too_much = "vec3 c = vec3(1.0, 0.0, 0.0);\n// one\n// two\n// three"
+    # Four lines of code against a limit of three. All four have to be code:
+    # whole-line comments are not counted.
+    too_much = ("vec3 c = vec3(1.0, 0.0, 0.0);\n"
+                "c.r += 0.0;\nc.g += 0.0;\nc.b += 0.0")
 
     def script(n):
         return {
@@ -563,7 +565,7 @@ def agent_edit_size_refused():
 
     saved = open(path).read()
     check("1.0, 0.0, 0.0" in saved, "the smaller edit that followed did not land")
-    check("// three" not in saved, "the oversized edit was applied anyway")
+    check("c.b += 0.0" not in saved, "the oversized edit was applied anyway")
 
 
 @scenario

@@ -60,6 +60,29 @@ int count_lines(std::string_view text) {
     return lines;
 }
 
+// The same count, minus the lines that are nothing but a `//` comment. What
+// the size limit is really rationing is code the compiler will see and the
+// next step has to reason about, and a comment is neither -- charging an edit
+// for explaining itself taxes the one habit worth encouraging. Only whole-line
+// comments: a trailing `// ...` rides on a line of code and is not free.
+//
+// `/* */` is deliberately not understood. Recognising it means tracking
+// whether the edit began inside a block that started outside it, which is a
+// parser, and a wrong guess here silently changes what the limit means.
+int count_written_lines(std::string_view text) {
+    if (text.empty()) return 0;
+
+    int written = 0;
+    for (const auto line : split_lines(text)) {
+        const auto first = line.find_first_not_of(" \t\r");
+        // A blank line still counts: it is formatting the next reader sees,
+        // and it costs nothing to leave in the budget.
+        if (first != std::string_view::npos && line.substr(first).starts_with("//")) continue;
+        ++written;
+    }
+    return written;
+}
+
 Image screenshot_of(RenderControl& render) {
     Image frame = render.capture();
     if (frame.empty()) return {};
@@ -158,17 +181,18 @@ ToolOutcome run_edit(const json& args, ShaderStore& store, RenderControl& render
     if (!new_text) return failure(new_text.error().message);
 
     // Checked before anything is replaced, so a refused edit leaves the shader
-    // untouched. The size of one edit is what it writes -- `new_string` -- and
-    // neither the text it replaces nor the number of occurrences enters into
-    // it: replacing forty lines with three is a three-line edit and a good one,
-    // and replace_all over thirty one-line matches is a one-line idea repeated
-    // rather than a thirty-line rewrite.
-    if (const int span = count_lines(*new_text);
+    // untouched. The size of one edit is the code it writes -- `new_string`,
+    // minus its whole-line comments -- and neither the text it replaces nor the
+    // number of occurrences enters into it: replacing forty lines with three is
+    // a three-line edit and a good one, and replace_all over thirty one-line
+    // matches is a one-line idea repeated rather than a thirty-line rewrite.
+    if (const int span = count_written_lines(*new_text);
         options.max_edit_size > 0 && span > options.max_edit_size)
         return failure(std::format(
-            "this edit would write {} lines at once, and the limit is {}. Nothing was "
-            "changed. Split it into steps that each stay under the limit{}. To move code "
-            "rather than rewrite it, use move.",
+            "this edit would write {} lines of code at once, and the limit is {} "
+            "(whole-line comments are free and were not counted). Nothing was changed. "
+            "Split it into steps that each stay under the limit{}. To move code rather "
+            "than rewrite it, use move.",
             span, options.max_edit_size,
             options.strict ? " -- each one is compiled as you make it, which is how you "
                              "find out which step breaks the shader"
@@ -180,10 +204,11 @@ ToolOutcome run_edit(const json& args, ShaderStore& store, RenderControl& render
     auto replaced = store.replace(*old_text, *new_text, all);
     if (!replaced) return failure(replaced.error().message);
 
-    // What was written, once per occurrence. A deletion writes nothing and
-    // still counts for one: it is an edit, and the budget counts edits it has
-    // not seen compiled.
-    const int touched = *replaced * std::max(count_lines(*new_text), 1);
+    // What was written, once per occurrence, on the same terms as the limit
+    // above. A deletion -- or an edit that only adds comments -- writes nothing
+    // and still counts for one: it is an edit, and the budget counts edits it
+    // has not seen compiled.
+    const int touched = *replaced * std::max(count_written_lines(*new_text), 1);
 
     std::string note = std::format("replaced {} occurrence(s); the shader now has {} lines.",
                                    *replaced, count_lines(store.source()));
@@ -277,9 +302,10 @@ std::string edit_description(const ToolOptions& options) {
     if (!options.strict) {
         text += " Edits are not visible until you call compile.";
         if (options.max_edit_size > 0)
-            text += std::format(" One call may write at most {} lines -- counted from "
-                                "new_string, however many occurrences it replaces -- and a "
-                                "bigger edit is refused without changing anything. Work in "
+            text += std::format(" One call may write at most {} lines of code -- counted from "
+                                "new_string, however many occurrences it replaces, and lines "
+                                "that are nothing but a // comment do not count at all -- and "
+                                "a bigger edit is refused without changing anything. Work in "
                                 "steps under that size.",
                                 options.max_edit_size);
         return text;
@@ -287,7 +313,9 @@ std::string edit_description(const ToolOptions& options) {
 
     text += " Every call is checked before it is kept, and all of this must hold:";
     if (options.max_edit_size > 0)
-        text += std::format(" new_string is at most {} lines;", options.max_edit_size);
+        text += std::format(" new_string is at most {} lines of code, not counting lines that "
+                            "are nothing but a // comment;",
+                            options.max_edit_size);
     if (options.max_line_length > 0)
         text += std::format(" no line it writes is longer than {} characters;",
                             options.max_line_length);
