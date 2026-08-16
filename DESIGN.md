@@ -173,9 +173,10 @@ channel, no sRGB framebuffer, no gamma conversion applied). Default headless siz
 ## 4. CLI and configuration
 
 ```
-slopomatic [shader.glsl] [--size WxH] [--prompt "..."] [--no-vision]
+slopomatic [shader.glsl] [--size WxH] [--prompt "..."] [--no-vision] [--strict]
            [--font PATH] [--font-size N]
 headslop   [shader.glsl] [--size WxH] [--time SECONDS] [--prompt "..."] [--no-vision]
+           [--strict]
 ```
 
 Hand-rolled parsing (~80 lines, no dependency) over shared helpers in `util`. `Config` is
@@ -312,12 +313,22 @@ One chat history for the process lifetime. It grows unbounded, and that is accep
 now — no compaction, no image eviction. Screenshots are **ephemeral**: an image is sent
 in the turn it was taken and stripped from the retained history afterwards.
 
+Within a turn, every screenshot stays. `--drop-old-screenshots` replaces each one as the
+next arrives, and is off by default because it is not free: any rewrite of the history
+invalidates the endpoint's prompt cache from the changed message onwards, and re-reading a
+long conversation on every request can cost more than the images it saves. Which way that
+trades depends on the endpoint, so it is a flag rather than a decision taken here. It
+matters most under `--strict`, which returns an image per accepted change.
+
 ### System prompt
 
 Short, and **assembled rather than fixed**: two of its sentences are only true in some
 configurations, and a prompt describing tools the model has not been given is worse than
 one that says less. The screenshot step is omitted under `--no-vision`, and the sentence
-about the edit budget when both halves of it are `0`.
+about the edit budget when both halves of it are `0`. `--strict` swaps the middle of the
+loop rather than adding to it: there is no compile step to remember, and a change that was
+refused never happened, which is a different thing to recover from than a broken shader on
+screen.
 
 It states: you are a professional livecoder, working on one GLSL fragment shader through
 the tools, on a screen that is live -- the intermediate stages are the performance, not a
@@ -335,7 +346,8 @@ the screen -- is enforced by the compile-and-swap, not by asking.
 
 ### Tools
 
-Five exist; four are offered. `write` was added because a whole-shader rewrite is only ~2k
+Six exist; four are offered by default, and `--strict` offers three (see below). `write`
+was added because a whole-shader rewrite is only ~2k
 tokens and avoids a class of patch failures — and that turned out to be the problem.
 **Offered the tool, models use it for everything**: asked to change two lines they re-emit
 the file, and along the way quietly drop or "improve" code nobody asked them to touch, at
@@ -355,7 +367,7 @@ rewritten, so there is nothing new for the compiler to have an opinion about.
 | Tool | Args | Behavior |
 | --- | --- | --- |
 | `read` | — | Full current source, line-numbered (`cat -n` style). |
-| `edit` | `old_string`, `new_string`, `replace_all?` | Exact string replacement. Errors if `old_string` is absent or non-unique (unless `replace_all`), or if the taller of its two sides exceeds `--max-edit-size` (default 20 lines), which the description states. No line/offset addressing. |
+| `edit` | `old_string`, `new_string`, `replace_all?` | Exact string replacement. Errors if `old_string` is absent or non-unique (unless `replace_all`), or if `new_string` exceeds `--max-edit-size` (default 20 lines), which the description states. No line/offset addressing. |
 | `move` | `first`, `last`, `before` | Cut lines `first..last` (1-based, inclusive, as `read` numbers them) and reinsert them in front of line `before`; one past the end means the end. Refuses a range that would land where it started. |
 | `write` | `content` | Replace the whole buffer. **Off unless `--enable-write`.** |
 | `compile` | — | Compile+link on the render thread. On success, swap the live program and save to disk. Returns the driver log either way. |
@@ -371,6 +383,53 @@ the model a frame the user is not looking at.
 The chat API has nowhere to hang an image off a tool result, so a screenshot's tool result
 is text and the image rides on a **following user message**. That message is what
 `strip_images` clears at the end of the turn.
+
+### Strict mode
+
+`--strict` is a second way to run the same tools, in which **nothing is applied that has
+not been checked**. Every `edit` and `move` is applied to the buffer, judged, and undone
+unless all of it holds: `new_string` within `--max-edit-size` lines, no line written
+longer than `--max-line-length` (default 120), and the shader compiles. On a refusal the
+buffer goes back to a `ShaderStore::Snapshot` taken before the call — source *and* dirty
+flag, or an undone edit would leave the shader looking unsaved when it is exactly what
+last compiled — and the model gets the reason. Nothing half-applied survives a refusal,
+which is the property the ordinary mode cannot offer: there, a failed compile leaves the
+buffer holding a change that is neither on screen nor undone.
+
+It removes steps rather than adding them, and that is the point:
+
+- **No `compile` tool.** A change that was kept is already compiled, saved and live; one
+  that was not compiled was not kept. Called anyway it answers with a *success* saying
+  there is nothing to do — a refusal would read as a problem with the shader and send the
+  model looking for one.
+- **No edit budget.** `--max-edits` / `--max-edit-lines` govern editing without compiling,
+  which cannot happen here. `budget_spent()` returns false and `note_budget` says nothing.
+- **No `write`,** whatever `--enable-write` says. It is the failure this mode exists to
+  prevent, and there is no size at which it would pass.
+- **A screenshot rides back with every accepted change** (vision permitting), so
+  edit → compile → screenshot is one call instead of three.
+
+Enforcement lives in `tools.cpp`, next to the per-edit size cap and for the same reason:
+it is a property of one call, decided from its arguments and its result, needing no
+history. The loop only learns of it to assemble a different system prompt and to stop
+counting a budget with nothing to count.
+
+The line-length rule judges only lines the change **introduces** — a line already in the
+shader is compared byte-for-byte and forgiven. Judging the whole file would mean one long
+line in a hand-written shader refusing every edit that ever touched it, which is a lock,
+not a limit.
+
+A compile failure quotes the **rejected** version around the lines the driver named
+(`shader/diagnostics.cpp`: `0:12(5):` for Mesa/glslang, `0(12) :` for NVIDIA), because the
+line numbers in that log point at a shader that no longer exists — the excerpt is the only
+way for them to mean anything. An unrecognised log is not an error: the log itself is
+always passed on, and the excerpt is a bonus.
+
+Screenshots stay in the history by default, as they always have within a turn. Dropping
+older ones as new ones arrive is `--drop-old-screenshots`, off by default: rewriting the
+history invalidates the endpoint's prompt cache from the changed message onwards, and
+re-reading a long conversation on every request can cost more wall-clock time than the
+stale images cost tokens. It is a judgement about *this* endpoint, so it is a flag.
 
 ### Turn loop
 
@@ -403,14 +462,21 @@ count of edits as the thing that usually triggers the compile, and the line tota
 backstop for a run of unusually large ones.
 
 Alongside it, and unrelated to compiling, is a **hard cap on one edit**: `--max-edit-size
-N` (default 20, `0` to lift it). An `edit` whose larger side is taller than `N` lines is
-*refused* — the shader is left exactly as it was, and the model is told the size it asked
-for and the size it may have. This is the other failure mode of the same illness: a model
-told to change the sky colour that answers with a fifty-line replacement has stopped
-working in steps, and letting that through and compiling it does not help, because there
-is no way to attribute what breaks. The number of occurrences does not enter the count —
+N` (default 20, `0` to lift it). An `edit` that writes more than `N` lines is *refused* —
+the shader is left exactly as it was, and the model is told the size it asked for and the
+size it may have. This is the other failure mode of the same illness: a model told to
+change the sky colour that answers with a fifty-line replacement has stopped working in
+steps, and letting that through and compiling it does not help, because there is no way to
+attribute what breaks. The number of occurrences does not enter the count —
 `replace_all` over thirty one-line matches is a one-line idea repeated, not a thirty-line
 rewrite — although the compile budget still charges for all thirty.
+
+The count is `new_string` alone. It used to be the taller of the two sides, which made an
+edit that replaced forty lines with three a forty-line edit and refused it: the one shape
+of change that *reduces* what there is to go wrong was the hardest one to get past the
+limit. What is deleted costs nothing to write and nothing to review, so it is not charged
+for. A deletion therefore writes zero lines and can never be too big, and still counts as
+one edit against the compile budget, which counts changes made without seeing a compiler.
 
 The limit is written into the `edit` tool's own description (`tool_specs` builds the text
 from `ToolOptions::max_edit_size`), so a model reads the rule before it can break it.

@@ -25,6 +25,7 @@ endif()
 add_executable(slop_tests
   unit/main.cpp
   unit/test_store.cpp
+  unit/test_diagnostics.cpp
   unit/test_config.cpp
   unit/test_util.cpp
   unit/test_font.cpp
@@ -87,6 +88,9 @@ set(SLOP_IT_CASES
   agent_write_refused   # write is off by default, and says so when called
   agent_edit_budget     # editing past the budget compiles without being asked
   agent_edit_size_refused # one edit over --max-edit-size is refused, not applied
+  agent_strict_edit       # --strict: one edit compiles, saves and photographs itself
+  agent_strict_refuses    # ...and one that will not compile is undone
+  agent_strict_line_length # ...and one that writes a long line never reaches the driver
   agent_move_block      # rearranging lines without retyping them
   agent_request_params  # --params reaches the wire; a bad one stops the run
   agent_repairs_shader  # a shader broken at startup gets fixed
@@ -115,7 +119,7 @@ endforeach()
 # slopomatic needs SDL's offscreen driver; the test skips itself if unavailable.
 if(TARGET slopomatic)
   # The overlay build: a full turn driven through the windowed binary.
-  foreach(case windowed_turn windowed_font cancel_windowed)
+  foreach(case windowed_turn windowed_strict_turn windowed_font cancel_windowed)
     add_test(NAME it.${case}
              COMMAND ${Python3_EXECUTABLE} ${SLOP_IT} ${case} $<TARGET_FILE:slopomatic>)
     set_tests_properties(it.${case} PROPERTIES

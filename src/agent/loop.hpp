@@ -45,6 +45,22 @@ struct AgentOptions {
     // limit.
     int max_edit_size = 20;
 
+    // Strict mode: every change is compiled as part of making it, and undone
+    // unless it passes. See ToolOptions, which is where it is enforced -- the
+    // loop only has to know that the edit budget has nothing left to do, and
+    // that the prompt describes a different cycle.
+    bool strict = false;
+    int max_line_length = 120;  // strict only; see ToolOptions
+
+    // Keep only the newest screenshot in the history, replacing older ones with
+    // a placeholder as they are superseded. Off by default, and deliberately:
+    // rewriting the history invalidates the prompt cache from the first changed
+    // message onwards, and re-reading a long conversation on every request can
+    // cost more time than the stale images cost tokens. Worth turning on when
+    // the images are large or the context is tight -- above all in strict mode,
+    // which produces one per accepted change.
+    bool drop_old_screenshots = false;
+
     // Consecutive failures tolerated per request, after which the user is asked
     // whether to keep going (AgentObserver::on_retry_exhausted). The budget is
     // per request and resets on every success, so a long turn survives repeated
@@ -84,6 +100,9 @@ public:
 
 private:
     Result<Reply> request_completion();
+    // Replaces every image in the history with a note that one was there.
+    // Called at the end of a turn, and -- under drop_old_screenshots -- before
+    // a new image is appended, so that only the newest one is ever in flight.
     void strip_images();
 
     // Charges one finished tool call to the edit budget -- a compile refills

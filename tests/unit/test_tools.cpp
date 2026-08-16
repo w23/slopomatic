@@ -113,25 +113,34 @@ TEST_CASE("an edit over the size limit is refused without changing anything") {
     FakeRender render{&*store};
     const ToolOptions limited{.screenshot = true, .write = true, .max_edit_size = 5};
 
-    SUBCASE("too many lines replaced") {
-        const auto outcome =
-            dispatch_tool("edit", R"({"old_string":"a\nb\nc\nd\ne\nf\n","new_string":"x\n"})",
-                          *store, render, limited);
+    SUBCASE("too many lines written, from a one-line match") {
+        const auto outcome = dispatch_tool(
+            "edit", R"({"old_string":"a","new_string":"1\n2\n3\n4\n5\n6"})", *store, render,
+            limited);
         CHECK_FALSE(outcome.ok);
-        CHECK(outcome.text.find("would change 6 lines") != std::string::npos);
+        CHECK(outcome.text.find("would write 6 lines") != std::string::npos);
         CHECK(outcome.text.find("the limit is 5") != std::string::npos);
         CHECK(outcome.lines_changed == 0);
         CHECK(store->source() == "a\nb\nc\nd\ne\nf\n");
         CHECK_FALSE(store->dirty());  // refused, not applied and then undone
     }
 
-    SUBCASE("too many lines written, from a one-line match") {
-        const auto outcome = dispatch_tool(
-            "edit", R"({"old_string":"a","new_string":"1\n2\n3\n4\n5\n6"})", *store, render,
-            limited);
-        CHECK_FALSE(outcome.ok);
-        CHECK(outcome.text.find("would change 6 lines") != std::string::npos);
-        CHECK_FALSE(store->dirty());
+    SUBCASE("what is replaced does not count: cutting six lines down to one is small") {
+        const auto outcome =
+            dispatch_tool("edit", R"({"old_string":"a\nb\nc\nd\ne\nf\n","new_string":"x\n"})",
+                          *store, render, limited);
+        CHECK(outcome.ok);
+        CHECK(store->source() == "x\n");
+        CHECK(outcome.lines_changed == 1);
+    }
+
+    SUBCASE("deleting a block writes nothing and is never too big") {
+        const auto outcome =
+            dispatch_tool("edit", R"({"old_string":"a\nb\nc\nd\ne\nf\n","new_string":""})",
+                          *store, render, limited);
+        CHECK(outcome.ok);
+        CHECK(store->source().empty());
+        CHECK(outcome.lines_changed == 1);  // still an edit the budget has not seen compiled
     }
 
     SUBCASE("exactly at the limit is allowed") {
@@ -155,10 +164,10 @@ TEST_CASE("an edit over the size limit is refused without changing anything") {
 
     SUBCASE("0 means no limit") {
         const auto outcome =
-            dispatch_tool("edit", R"({"old_string":"a\nb\nc\nd\ne\nf\n","new_string":"x\n"})",
+            dispatch_tool("edit", R"({"old_string":"a","new_string":"1\n2\n3\n4\n5\n6\n7"})",
                           *store, render, {.max_edit_size = 0});
         CHECK(outcome.ok);
-        CHECK(store->source() == "x\n");
+        CHECK(store->source() == "1\n2\n3\n4\n5\n6\n7\nb\nc\nd\ne\nf\n");
     }
 
     SUBCASE("write is exempt: it exists to replace everything") {
@@ -167,6 +176,187 @@ TEST_CASE("an edit over the size limit is refused without changing anything") {
         CHECK(outcome.ok);
         CHECK(store->source() == "1\n2\n3\n4\n5\n6\n7\n");
     }
+}
+
+TEST_CASE("strict mode keeps a change only if it compiles") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "alpha\nbeta\ngamma\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    const ToolOptions strict{.strict = true};
+
+    SUBCASE("accepted: compiled, saved, on screen, and photographed") {
+        const auto outcome = dispatch_tool(
+            "edit", R"({"old_string":"beta","new_string":"delta"})", *store, render, strict);
+        CHECK(outcome.ok);
+        CHECK(store->source() == "alpha\ndelta\ngamma\n");
+        CHECK(render.compiles == 1);
+        CHECK(render.last_compiled_source == "alpha\ndelta\ngamma\n");
+        CHECK_FALSE(store->dirty());  // the compile is part of the edit now
+        CHECK(outcome.text.find("live on screen") != std::string::npos);
+        CHECK(outcome.lines_changed == 1);
+        CHECK(render.captures == 1);
+        CHECK_FALSE(outcome.image.empty());
+    }
+
+    SUBCASE("refused: the shader goes back exactly as it was") {
+        render.compile_ok = false;
+        render.compile_log = "0:2(3): error: 'delta' undeclared";
+        const auto outcome = dispatch_tool(
+            "edit", R"({"old_string":"beta","new_string":"delta"})", *store, render, strict);
+        CHECK_FALSE(outcome.ok);
+        CHECK(store->source() == "alpha\nbeta\ngamma\n");
+        CHECK_FALSE(store->dirty());
+        CHECK(outcome.lines_changed == 0);  // nothing happened, so nothing is owed
+        CHECK(render.captures == 0);        // and nothing new to look at
+        CHECK(outcome.text.find("REFUSED") != std::string::npos);
+        CHECK(outcome.text.find("'delta' undeclared") != std::string::npos);
+        // The rejected version is quoted around the line the driver named, or
+        // the numbers in that log point at a shader the model cannot see.
+        CHECK(outcome.text.find("    2\tdelta") != std::string::npos);
+    }
+
+    SUBCASE("a refused move puts the block back") {
+        render.compile_ok = false;
+        const auto outcome =
+            dispatch_tool("move", R"({"first":1,"last":1,"before":4})", *store, render, strict);
+        CHECK_FALSE(outcome.ok);
+        CHECK(store->source() == "alpha\nbeta\ngamma\n");
+        CHECK_FALSE(store->dirty());
+    }
+
+    SUBCASE("an accepted move is compiled like everything else") {
+        const auto outcome =
+            dispatch_tool("move", R"({"first":1,"last":1,"before":4})", *store, render, strict);
+        CHECK(outcome.ok);
+        CHECK(store->source() == "beta\ngamma\nalpha\n");
+        CHECK(render.compiles == 1);
+        CHECK(outcome.lines_changed == 0);  // rearranging still writes nothing
+    }
+
+    SUBCASE("vision off means no screenshot rides along") {
+        const auto outcome =
+            dispatch_tool("edit", R"({"old_string":"beta","new_string":"delta"})", *store, render,
+                          {.screenshot = false, .strict = true});
+        CHECK(outcome.ok);
+        CHECK(render.captures == 0);
+        CHECK(outcome.image.empty());
+    }
+
+    SUBCASE("driver warnings survive an accepted change") {
+        render.compile_log = "warning: unused variable";
+        const auto outcome = dispatch_tool(
+            "edit", R"({"old_string":"beta","new_string":"delta"})", *store, render, strict);
+        CHECK(outcome.ok);
+        CHECK(outcome.text.find("unused variable") != std::string::npos);
+    }
+}
+
+TEST_CASE("strict mode refuses over-long lines before it bothers the compiler") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "short\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    const ToolOptions strict{.strict = true, .max_line_length = 20};
+
+    SUBCASE("a long line is named, with its length") {
+        const auto outcome =
+            dispatch_tool("edit", R"({"old_string":"short","new_string":"0123456789012345678901"})",
+                          *store, render, strict);
+        CHECK_FALSE(outcome.ok);
+        CHECK(outcome.text.find("line 1 is 22 characters") != std::string::npos);
+        CHECK(outcome.text.find("20-character limit") != std::string::npos);
+        CHECK(store->source() == "short\n");
+        CHECK_FALSE(store->dirty());
+        CHECK(render.compiles == 0);  // refused before the GPU was troubled
+    }
+
+    SUBCASE("exactly at the limit is allowed") {
+        const auto outcome =
+            dispatch_tool("edit", R"({"old_string":"short","new_string":"01234567890123456789"})",
+                          *store, render, strict);
+        CHECK(outcome.ok);
+        CHECK(render.compiles == 1);
+    }
+
+    SUBCASE("a long line the shader already had is not this edit's fault") {
+        store->set_source("a line that was already far too long to pass\nshort\n");
+        const auto outcome = dispatch_tool(
+            "edit", R"({"old_string":"short","new_string":"tiny"})", *store, render, strict);
+        CHECK(outcome.ok);
+        CHECK(store->source().find("tiny") != std::string::npos);
+    }
+
+    SUBCASE("0 lifts the limit") {
+        const auto outcome =
+            dispatch_tool("edit", R"({"old_string":"short","new_string":"0123456789012345678901"})",
+                          *store, render, {.strict = true, .max_line_length = 0});
+        CHECK(outcome.ok);
+    }
+}
+
+TEST_CASE("strict mode has no compile step and no whole-shader rewrite") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "alpha\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    // write asked for, and still refused: this is the mode that exists to
+    // stop exactly that.
+    const ToolOptions strict{.write = true, .strict = true};
+
+    SUBCASE("compile answers that there is nothing to do, without failing") {
+        const auto outcome = dispatch_tool("compile", "{}", *store, render, strict);
+        CHECK(outcome.ok);
+        CHECK(outcome.text.find("no separate compile step") != std::string::npos);
+        CHECK(render.compiles == 0);
+    }
+
+    SUBCASE("write is refused with the reason") {
+        const auto outcome =
+            dispatch_tool("write", R"({"content":"everything else\n"})", *store, render, strict);
+        CHECK_FALSE(outcome.ok);
+        CHECK(outcome.text.find("small enough to check") != std::string::npos);
+        CHECK(store->source() == "alpha\n");
+    }
+}
+
+TEST_CASE("the tool set in strict mode drops what it has made redundant") {
+    auto names = [](const std::vector<ToolSpec>& specs) {
+        std::string joined;
+        for (const auto& spec : specs) joined += spec.name + " ";
+        return joined;
+    };
+
+    CHECK(names(tool_specs({.strict = true})) == "read edit move screenshot ");
+    CHECK(names(tool_specs({.write = true, .strict = true})) == "read edit move screenshot ");
+    CHECK(names(tool_specs({.screenshot = false, .strict = true})) == "read edit move ");
+}
+
+TEST_CASE("the edit tool states every condition a strict run will hold it to") {
+    auto edit_description = [](const ToolOptions& options) {
+        for (const auto& spec : tool_specs(options))
+            if (spec.name == "edit") return spec.description;
+        return std::string{};
+    };
+
+    const std::string strict =
+        edit_description({.max_edit_size = 12, .strict = true, .max_line_length = 100});
+    CHECK(strict.find("at most 12 lines") != std::string::npos);
+    CHECK(strict.find("longer than 100 characters") != std::string::npos);
+    CHECK(strict.find("compiles with the change in place") != std::string::npos);
+    CHECK(strict.find("nothing is changed at all") != std::string::npos);
+    CHECK(strict.find("screenshot of the result") != std::string::npos);
+
+    // A limit that is off is not described, or the model works around a rule
+    // that was never there.
+    const std::string loose =
+        edit_description({.max_edit_size = 0, .strict = true, .max_line_length = 0});
+    CHECK(loose.find("at most") == std::string::npos);
+    CHECK(loose.find("characters") == std::string::npos);
+    CHECK(loose.find("compiles with the change in place") != std::string::npos);
+
+    CHECK(edit_description({.screenshot = false, .strict = true}).find("screenshot") ==
+          std::string::npos);
 }
 
 TEST_CASE("the edit tool tells the model the current size limit") {

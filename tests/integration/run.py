@@ -567,6 +567,106 @@ def agent_edit_size_refused():
 
 
 @scenario
+def agent_strict_edit():
+    """--strict makes one edit the whole cycle: it is compiled, saved, on screen
+    and photographed before the tool answers, and there is no compile tool."""
+    path = shader("0.0, 0.0, 1.0", name="strict.glsl")
+
+    def script(n):
+        return {
+            0: [call("edit", json.dumps({"old_string": "0.0, 0.0, 1.0",
+                                         "new_string": "1.0, 0.0, 0.0"}))],
+        }.get(n, [say("Red now.")])
+
+    with MockAPI(script) as api:
+        done = run(["--size", "16x16", "--strict", "--prompt", "make it red", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
+        check(api.seen[0]["tools"] == ["read", "edit", "move", "screenshot"],
+              f"compile should be gone in strict mode, got {api.seen[0]['tools']}")
+
+        edit = next(t["function"] for t in api.seen[0]["body"]["tools"]
+                    if t["function"]["name"] == "edit")
+        for promised in ("at most 20 lines", "120 characters", "compiles with the change"):
+            check(promised in edit["description"],
+                  f"the rule was not advertised ({promised}): {edit['description']}")
+
+        # Two requests only: the edit did its own compiling, so nothing had to
+        # nudge the model into one.
+        check(len(api.seen) == 2, f"expected 2 requests, got {len(api.seen)}")
+        # `last` is the message the image rides on, so the edit's own result is
+        # the tool message before it.
+        replies = [str(m.get("content")) for m in api.seen[1]["body"]["messages"]
+                   if m.get("role") == "tool"]
+        check(any("live on screen" in reply for reply in replies),
+              f"the edit did not report itself live: {replies}")
+        check(api.seen[1]["images"], "no screenshot came back with the accepted edit")
+
+    check("1.0, 0.0, 0.0" in open(path).read(), "the edit was never saved")
+    _, _, rows = read_png(png_for(path))
+    check(rows[0][:3] == b"\xff\x00\x00", f"expected red, got {rows[0][:3]!r}")
+
+
+@scenario
+def agent_strict_refuses():
+    """A strict edit that would not compile is undone: the shader keeps what it
+    had, the model is handed the driver's complaint, and the retry lands."""
+    path = shader("0.0, 0.0, 1.0", name="strictbad.glsl")
+
+    def script(n):
+        return {
+            0: [call("edit", json.dumps({"old_string": "0.0, 0.0, 1.0",
+                                         "new_string": "no_such_symbol, 0.0, 0.0"}))],
+            1: [call("edit", json.dumps({"old_string": "0.0, 0.0, 1.0",
+                                         "new_string": "0.0, 1.0, 0.0"}))],
+        }.get(n, [say("Green instead.")])
+
+    with MockAPI(script) as api:
+        done = run(["--size", "16x16", "--strict", "--prompt", "make it red", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
+
+        refusal = api.seen[1]["last"]
+        check("REFUSED" in refusal, f"the refusal never reached the model: {refusal}")
+        check("no_such_symbol" in refusal, f"the driver's log was not passed on: {refusal}")
+        check(not api.seen[1]["images"], "a refused edit should have nothing to show")
+
+    saved = open(path).read()
+    check("no_such_symbol" not in saved, "the rejected edit was saved anyway")
+    check("0.0, 1.0, 0.0" in saved, "the edit that followed did not land")
+    _, _, rows = read_png(png_for(path))
+    check(rows[0][:3] == b"\x00\xff\x00", f"expected green, got {rows[0][:3]!r}")
+
+
+@scenario
+def agent_strict_line_length():
+    """A line longer than --max-line-length is refused before the compiler is
+    ever asked, and the shader is left exactly as it was."""
+    path = shader("0.0, 0.0, 1.0", name="strictlong.glsl")
+    long_line = "1.0, 0.0, 0.0 /* " + "x" * 60 + " */"
+
+    def script(n):
+        return {
+            0: [call("edit", json.dumps({"old_string": "0.0, 0.0, 1.0",
+                                         "new_string": long_line}))],
+            1: [call("edit", json.dumps({"old_string": "0.0, 0.0, 1.0",
+                                         "new_string": "1.0, 0.0, 0.0"}))],
+        }.get(n, [say("Shorter."), ])
+
+    with MockAPI(script) as api:
+        done = run(["--size", "16x16", "--strict", "--max-line-length", "60",
+                    "--prompt", "make it red", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
+        refusal = api.seen[1]["last"]
+        check("60-character limit" in refusal, f"the limit was not named: {refusal}")
+
+    saved = open(path).read()
+    check("xxx" not in saved, "the over-long line was applied anyway")
+    check("1.0, 0.0, 0.0" in saved, "the edit that followed did not land")
+
+
+@scenario
 def agent_no_vision():
     path = shader(name="nv.glsl")
     with MockAPI(lambda n: [say("ok")]) as api:
@@ -810,6 +910,50 @@ def windowed_turn():
     check("1.0, 0.0, 1.0" in open(path).read(), "the shader was never written to disk")
     check(api.seen[0]["tools"] == ["read", "edit", "move", "write", "compile", "screenshot"],
           f"unexpected tools {api.seen[0]['tools']}")
+
+
+@scenario
+def windowed_strict_turn():
+    """Strict mode through the windowed build. Worth its own case: an accepted
+    edit compiles and then captures, which is two separate round trips to the
+    render thread inside one tool call, and the frame loop has to serve both."""
+    path = shader("0.0, 0.0, 1.0", name="winstrict.glsl")
+
+    def script(n):
+        return [call("edit", json.dumps({"old_string": "0.0, 0.0, 1.0",
+                                         "new_string": "1.0, 0.0, 1.0"}))] if n == 0 else \
+               [say("Made it magenta.")]
+
+    with MockAPI(script) as api:
+        env = dict(os.environ)
+        env.update({"SLOPOMATIC_API_URL": api.url, "SLOPOMATIC_MODEL": "m",
+                    "SDL_VIDEODRIVER": "offscreen"})
+        child = subprocess.Popen([BINARY, "--size", "320x180", "--strict",
+                                  "--prompt", "make it magenta", path],
+                                 env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        for _ in range(60):
+            time.sleep(0.25)
+            if len(api.seen) >= 2:
+                break
+        if child.poll() is not None:
+            early = child.stderr.read() or ""
+            if "No available video device" in early:
+                print("no usable video driver here", file=sys.stderr)
+                sys.exit(SKIP)
+            raise Failure(f"exited early: {early[-300:]}")
+
+        time.sleep(1.0)
+        child.send_signal(signal.SIGTERM)
+        try:
+            child.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            raise Failure("window did not close within 15s of SIGTERM")
+
+    check(len(api.seen) >= 2, f"turn did not complete, saw {len(api.seen)} requests")
+    check("1.0, 0.0, 1.0" in open(path).read(), "the edit never reached disk")
+    check(api.seen[1]["images"], "the capture after the compile never happened")
 
 
 @scenario

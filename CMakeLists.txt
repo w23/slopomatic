@@ -74,7 +74,9 @@ target_link_libraries(slop_util PUBLIC Threads::Threads)
 
 # ------------------------------------------------------------------- shader
 
-add_library(slop_shader STATIC src/shader/store.cpp)
+add_library(slop_shader STATIC
+  src/shader/store.cpp
+  src/shader/diagnostics.cpp)
 target_link_libraries(slop_shader PUBLIC slop_util)
 
 # ------------------------------------------------------------------- render

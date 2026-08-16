@@ -144,6 +144,30 @@ TEST_CASE("--max-edit-size caps one edit rather than the run of them") {
     CHECK_FALSE(parse(Mode::Headless, {"--max-edit-size"}).has_value());
 }
 
+TEST_CASE("--strict and what goes with it") {
+    clear_env();
+    auto bare = parse(Mode::Headless, {});
+    REQUIRE(bare.has_value());
+    CHECK_FALSE(bare->config.strict);
+    CHECK(bare->config.max_line_length == 120);
+    CHECK_FALSE(bare->config.drop_old_screenshots);
+
+    auto parsed = parse(Mode::Windowed,
+                        {"--strict", "--max-line-length", "80", "--drop-old-screenshots"});
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->config.strict);
+    CHECK(parsed->config.max_line_length == 80);
+    CHECK(parsed->config.drop_old_screenshots);
+
+    // 0 is "no limit", the same spelling as every other cap here.
+    auto unlimited = parse(Mode::Headless, {"--max-line-length", "0"});
+    REQUIRE(unlimited.has_value());
+    CHECK(unlimited->config.max_line_length == 0);
+
+    CHECK_FALSE(parse(Mode::Headless, {"--max-line-length", "-1"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--max-line-length"}).has_value());
+}
+
 TEST_CASE("--stall-timeout and --connect-timeout take non-negative seconds") {
     clear_env();
     auto bare = parse(Mode::Headless, {});

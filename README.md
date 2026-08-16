@@ -36,6 +36,8 @@ export SLOPOMATIC_MODEL=some-model                     # or OPENAI_MODEL
 there is no text-protocol fallback. It gets five tools — `read`, `edit`, `move`,
 `compile`, `screenshot` — and must finish by compiling. Edits reach the screen and the
 file only after a compile succeeds; a failed compile leaves the running shader alone.
+With `--strict` there is no `compile` step at all: every edit is checked and compiled as
+part of making it, or undone. See below.
 
 `move` takes a block of lines and puts it somewhere else. With `edit` alone, moving code
 means typing it out twice — once to delete, once to re-add — and that is exactly where a
@@ -49,9 +51,47 @@ were never in question. Called anyway, it answers with a refusal that points at 
 Screenshots are sent as downscaled PNGs and assume the model has vision. Pass
 `--no-vision` to withhold the tool entirely.
 
+### Strict mode
+
+`--strict` is the other way to run the agent, and it is the one to reach for with a model
+that keeps making a mess. Nothing is applied that has not been checked. Every `edit` and
+`move` is made provisionally and then has to earn its place:
+
+- at most `--max-edit-size` lines written (default 20),
+- no line longer than `--max-line-length` characters (default 120),
+- and the shader compiles with the change in it.
+
+Fail any one of them and the shader is put back exactly as it was, and the refusal — the
+driver's log included, quoted against the version that was rejected — goes to the model.
+Nothing half-applied is ever left behind for it to reason about.
+
+The point is that this *removes* steps rather than adding them. A change that passes is
+compiled, saved and on screen before the tool has answered, and the answer carries a
+screenshot of the result. So there is no `compile` tool in this mode (calling it anyway
+says as much, politely), the edit budget has nothing left to govern and `--max-edits` /
+`--max-edit-lines` are ignored, and what used to be edit → compile → screenshot is one
+call. `write` is refused whatever `--enable-write` says: a whole-shader rewrite is the
+thing this mode exists to prevent.
+
+The line-length rule only judges lines the change *writes*. A long line that was already
+in your shader is not the model's fault, and refusing every edit that touches such a file
+would be a lock rather than a limit.
+
+```sh
+./build/slopomatic --strict shader.glsl
+./build/slopomatic --strict --max-edit-size 10 --max-line-length 100 shader.glsl
+```
+
+One image per accepted change adds up. `--drop-old-screenshots` keeps only the newest one
+in the history and replaces the rest with a placeholder. It is off by default on purpose:
+rewriting the history invalidates the endpoint's prompt cache from the changed message
+onwards, and re-reading a long conversation on every request can easily cost more time
+than the stale images cost tokens.
+
 ### The edit budget
 
-Editing is bounded between compiles: `--max-edits N` (default 3) and `--max-edit-lines N`
+Ignored under `--strict`, which compiles every change as it makes it. Otherwise editing is
+bounded between compiles: `--max-edits N` (default 3) and `--max-edit-lines N`
 (default 50). Reaching either does not block the edit — it compiles the shader on the
 spot and hands the model the result, errors included, along with the edit that spent the
 budget. Every edit result also says how much is left, so the model can compile first.
@@ -68,10 +108,12 @@ anything.
 ### The size of one edit
 
 Separately, `--max-edit-size N` (default 20, `0` to lift it) is a hard limit on a single
-`edit`: change more lines than that in one call and the call is **refused**, with the
-shader untouched. The count is the taller of `old_string` and `new_string`, however many
-occurrences the edit replaces — `replace_all` across thirty one-line matches is one line,
-not thirty.
+`edit`: write more lines than that in one call and the call is **refused**, with the
+shader untouched. The count is `new_string` alone, however many occurrences the edit
+replaces — `replace_all` across thirty one-line matches is one line, not thirty, and
+replacing forty lines with three is a three-line edit. Only what is written counts:
+charging an edit for the text it deletes made tidying up impossible under any limit worth
+having.
 
 This is the same disease as `write` in a smaller form: asked for one change, a model
 answers with a fifty-line block, and whatever breaks in it cannot be attributed to

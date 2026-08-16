@@ -79,12 +79,32 @@ struct Config {
     int max_edits_between_compiles = 3;
     int max_edit_lines_between_compiles = 50;
 
-    // The most lines a single `edit` call may change. A separate thing from the
+    // The most lines a single `edit` call may write. A separate thing from the
     // budget above: that one lets a large edit through and compiles it, this
     // one refuses it and leaves the shader alone. A model asked for one small
     // change that answers with a fifty-line replacement has stopped working in
-    // steps, and the cheapest way to say so is to not apply it. 0 = no limit.
+    // steps, and the cheapest way to say so is to not apply it. Counted from
+    // `new_string` alone, so replacing forty lines with three is a three-line
+    // edit -- charging it for the forty made tidying up impossible. 0 = no
+    // limit.
     int max_edit_size = 20;
+
+    // Strict mode: nothing is applied that has not been checked. Every change
+    // is made provisionally, must fit `max_edit_size` lines, must not write a
+    // line longer than `max_line_length`, and must compile -- and unless all
+    // three hold the shader is put back exactly as it was. It removes the
+    // compile step rather than adding to it: an accepted change is already
+    // compiled, saved, on screen, and (with vision) screenshotted for the
+    // model, so a round trip that used to be three calls is one.
+    bool strict = false;
+    int max_line_length = 120;  // strict only; 0 for no limit
+
+    // Keep only the newest screenshot in the chat history. Off by default
+    // because rewriting the history invalidates the endpoint's prompt cache
+    // from the changed message onwards, and re-reading a long conversation on
+    // every request can cost more than the stale images do. Worth having when
+    // the context is tight -- strict mode returns an image per accepted change.
+    bool drop_old_screenshots = false;
 
     // Model turns (one API request plus its tool calls) allowed per prompt
     // before the turn is abandoned. Only a runaway stop, so it is set high

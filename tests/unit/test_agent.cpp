@@ -106,6 +106,17 @@ TEST_CASE("the system prompt describes the run it is actually in") {
         CHECK(prompt_for(options).find("screenshot") == std::string::npos);
     }
 
+    SUBCASE("strict mode describes a loop with no compile in it") {
+        auto options = fast_options();
+        options.strict = true;
+        const std::string prompt = prompt_for(options);
+        CHECK(prompt.find("There is no compile step") != std::string::npos);
+        CHECK(prompt.find("compiled and on screen before the tool answers") != std::string::npos);
+        // The budget sentence would be about a compile that cannot happen.
+        CHECK(prompt.find("compiled for you") == std::string::npos);
+        CHECK(prompt.find("#version 330 core") != std::string::npos);  // the rest stands
+    }
+
     SUBCASE("no budget, no claim that there is one") {
         auto options = fast_options();
         options.max_edits_between_compiles = 0;
@@ -411,6 +422,87 @@ TEST_CASE("write is not offered unless the run asked for it") {
 
     CHECK(names_for(false) == "read edit move compile screenshot ");
     CHECK(names_for(true) == "read edit move write compile screenshot ");
+}
+
+TEST_CASE("a strict run offers no compile tool and answers an edit with a picture") {
+    TempDir dir;
+    auto store = ShaderStore::load(dir.file("s.glsl", "colour = RED;\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    RecordingObserver observer;
+    ScriptedTransport transport{{
+        Step::stream({call_chunk("c1", "edit", R"({"old_string":"RED","new_string":"BLUE"})")}),
+        Step::stream({text_chunk("done")}),
+    }};
+
+    auto options = fast_options();
+    options.strict = true;
+    Agent agent(std::move(options), *store, render, observer, transport);
+    REQUIRE(agent.run_turn("make it blue").has_value());
+
+    const auto bodies = sent(transport);
+    std::string offered;
+    for (const auto& tool : bodies[0]["tools"])
+        offered += tool["function"]["name"].get<std::string>() + " ";
+    CHECK(offered == "read edit move screenshot ");
+
+    // The edit compiled itself, so the turn ended without a nudge or a forced
+    // compile: two requests, one compile, and it was the edit's own.
+    CHECK(bodies.size() == 2);
+    CHECK(render.compiles == 1);
+    CHECK(store->source() == "colour = BLUE;\n");
+
+    // ...and the screenshot came back with it, on the user message that
+    // follows the tool result.
+    const auto messages = bodies[1]["messages"];
+    const auto& last = messages[messages.size() - 1];
+    CHECK(last["role"] == "user");
+    REQUIRE(last["content"].is_array());
+    CHECK(last["content"][1]["type"] == "image_url");
+
+    // No budget note: there is no compile for it to be counting down to.
+    for (const auto& result : observer.texts(AgentEvent::Kind::ToolResult))
+        CHECK(result.find("Before this shader compiles by itself") == std::string::npos);
+}
+
+TEST_CASE("only the newest screenshot is kept when the run asks for that") {
+    TempDir dir;
+
+    // Two screenshots in one turn, then a plain answer.
+    auto script = [] {
+        return std::vector<Step>{
+            Step::stream({call_chunk("c1", "screenshot", "{}")}),
+            Step::stream({call_chunk("c2", "screenshot", "{}")}),
+            Step::stream({text_chunk("seen")}),
+        };
+    };
+    auto images_in_last_request = [&](bool drop_old) {
+        auto store = ShaderStore::load(dir.file("s.glsl", slop::test::kMinimalShader));
+        REQUIRE(store.has_value());
+        FakeRender render{&*store};
+        RecordingObserver observer;
+        ScriptedTransport transport{script()};
+
+        auto options = fast_options();
+        options.drop_old_screenshots = drop_old;
+        Agent agent(std::move(options), *store, render, observer, transport);
+        REQUIRE(agent.run_turn("look twice").has_value());
+
+        // Bound to a local: iterating into the temporary sent() returns would
+        // outlive it.
+        const auto bodies = sent(transport);
+        int images = 0;
+        for (const auto& message : bodies.back()["messages"])
+            if (message["content"].is_array())
+                for (const auto& part : message["content"])
+                    if (part["type"] == "image_url") ++images;
+        return images;
+    };
+
+    // The default keeps both: rewriting the history to drop the first would
+    // cost the prompt cache from that message onwards.
+    CHECK(images_in_last_request(false) == 2);
+    CHECK(images_in_last_request(true) == 1);
 }
 
 TEST_CASE("vision off withholds the screenshot tool from the request") {

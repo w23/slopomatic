@@ -47,6 +47,22 @@ public:
     // Backs the `read` tool: `cat -n` style, 1-based.
     std::string numbered() const;
 
+    // Everything a tool call can change, kept so that a change which turns out
+    // not to hold up can be undone. Strict mode needs it: the compiler is the
+    // judge, and the only way to ask it is to apply the change first, so this
+    // is what makes "nothing was changed" true afterwards. The dirty flag
+    // travels with the source, or an undone edit would leave the shader
+    // looking unsaved when it is exactly what was last compiled.
+    struct Snapshot {
+        std::string source;
+        bool dirty = false;
+    };
+    Snapshot snapshot() const { return Snapshot{source_, dirty_}; }
+    void restore(Snapshot state) {
+        source_ = std::move(state.source);
+        dirty_ = state.dirty;
+    }
+
     Status save() const;
 
 private:

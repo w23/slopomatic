@@ -31,6 +31,37 @@ constexpr const char* kPromptRole =
     "3. compile;\n"
     "4. if it failed, fix that error and compile again before doing anything else;\n";
 
+// Strict mode replaces the middle of that loop rather than adding to it: there
+// is no compile step to remember, and a change that was refused is a change
+// that never happened, which is a different thing to recover from than a broken
+// shader on screen.
+constexpr const char* kPromptRoleStrict =
+    "You are a professional livecoder working in slopomatic, a live shader-coding tool: you "
+    "change one fullscreen GLSL fragment shader through the provided tools, on a screen that is live "
+    "while you work. Every change that is accepted is shown, and the intermediate stages are part "
+    "of the performance rather than something to hide until it is finished.\n"
+    "\n"
+    "You are to carefully decompose users requests into a series of small atomic self-sufficient steps with a clear visual result for each of them.\n"
+    "You are never to edit the shader in big chunks, or to replace the shader entirely. Only do small atomic edits to reach the goal iteratively.\n"
+    "\n"
+    "Work in one step at a time, and every step is the same loop:\n"
+    "\n"
+    "1. read what you are about to touch, unless you are certain of it;\n"
+    "2. make one change -- one edit, or one move to relocate code instead of retyping it;\n"
+    "3. it is checked as it is made: a change that is accepted is compiled and on screen "
+    "before the tool answers you, and a change that is refused left the shader exactly as it "
+    "was. There is no compile step and nothing to undo;\n"
+    "4. if it was refused, read the reason and send a smaller or better change; the shader on "
+    "screen is still the last one that worked;\n";
+
+constexpr const char* kPromptCheckStepStrict =
+    "5. every accepted change comes back with a screenshot of what it did -- look at it, that "
+    "is what the user is seeing.\n"
+    "\n"
+    "If you get unexpected results, encode the debug information you need into colour (use "
+    "different channels for different things, if necessary) and read it off the screenshot "
+    "that comes back.\n";
+
 constexpr const char* kPromptCheckStep =
     "5. if the change was meant to alter what is on screen, screenshot it and check.\n"
     "\n"
@@ -42,6 +73,12 @@ constexpr const char* kPromptDiscipline =
     "\n"
     "Only then start the next change. Never batch unrelated changes into one edit. Edits do "
     "nothing until you compile, and every request ends with a compile that succeeded.";
+
+constexpr const char* kPromptDisciplineStrict =
+    "\n"
+    "Only then start the next change. Never batch unrelated changes into one edit: a big "
+    "change is not refused because it is ambitious, it is refused because when it fails "
+    "nothing tells you which part of it was wrong.";
 
 constexpr const char* kPromptBudget =
     " You have only a few edits between compiles; spend them and the shader is compiled for "
@@ -60,9 +97,18 @@ constexpr const char* kPromptShader =
     "anything that did not go as asked.";
 
 std::string system_prompt(const AgentOptions& options) {
-    std::string prompt = kPromptRole;
     // Nothing to look at without vision, and telling a model to use a tool it
     // has not been given is how a turn ends in an apology.
+    if (options.strict) {
+        std::string prompt = kPromptRoleStrict;
+        if (options.vision) prompt += kPromptCheckStepStrict;
+        prompt += kPromptDisciplineStrict;
+        // No budget sentence: there is no compile to be made to happen early.
+        prompt += kPromptShader;
+        return prompt;
+    }
+
+    std::string prompt = kPromptRole;
     if (options.vision) prompt += kPromptCheckStep;
     prompt += kPromptDiscipline;
     if (options.max_edits_between_compiles > 0 || options.max_edit_lines_between_compiles > 0)
@@ -97,7 +143,11 @@ Agent::Agent(AgentOptions options, ShaderStore& store, RenderControl& render,
       observer_(observer),
       transport_(transport),
       cancel_(cancel),
-      tool_options_(ToolOptions{options_.vision, options_.allow_write, options_.max_edit_size}),
+      tool_options_(ToolOptions{.screenshot = options_.vision,
+                                .write = options_.allow_write,
+                                .max_edit_size = options_.max_edit_size,
+                                .strict = options_.strict,
+                                .max_line_length = options_.max_line_length}),
       tools_(tool_specs(tool_options_)) {
     history_.push_back(Message{Role::System, system_prompt(options_), {}, {}, {}});
 }
@@ -319,8 +369,10 @@ Status Agent::run_turn(std::string user_text) {
         if (reply->tool_calls.empty()) {
             // The model must not stop with edits that were never compiled. A
             // synthetic user message, not a fabricated assistant tool_call:
-            // strict endpoints reject the latter.
-            if (store_.dirty()) {
+            // strict endpoints reject the latter. Strict mode cannot get here
+            // with anything uncompiled -- a change is compiled as it is made or
+            // it is undone -- and has no compile tool to be sent to anyway.
+            if (store_.dirty() && !options_.strict) {
                 history_.push_back(Message{
                     Role::User,
                     "You have edited the shader but not compiled it, so nothing changed on "
@@ -366,14 +418,20 @@ Status Agent::run_turn(std::string user_text) {
             if (outcome.image.empty()) continue;
 
             // The API has nowhere to hang an image off a tool result, so it
-            // rides on a following user message.
+            // rides on a following user message. The wording covers both the
+            // screenshot that was asked for and the one strict mode returns
+            // with a change that was accepted.
             auto encoded = encode_png(outcome.image);
             if (!encoded) {
                 observer_.post({AgentEvent::Kind::Error, {}, encoded.error().message});
                 continue;
             }
+            // Only ever the newest image is worth its tokens, but rewriting the
+            // history costs the prompt cache from that point on, so it is asked
+            // for rather than assumed.
+            if (options_.drop_old_screenshots) strip_images();
             history_.push_back(Message{Role::User,
-                                       "Here is the screenshot you requested.",
+                                       "Here is what the shader looks like now.",
                                        {},
                                        {},
                                        base64_encode(*encoded)});
@@ -390,6 +448,9 @@ Status Agent::run_turn(std::string user_text) {
 }
 
 bool Agent::budget_spent() const {
+    // Nothing to spend: strict mode compiles every change as it makes it, so a
+    // budget for editing without compiling has no subject.
+    if (options_.strict) return false;
     const int max_edits = options_.max_edits_between_compiles;
     const int max_lines = options_.max_edit_lines_between_compiles;
     return (max_edits > 0 && edits_since_compile_ >= max_edits) ||
@@ -397,6 +458,7 @@ bool Agent::budget_spent() const {
 }
 
 std::string Agent::note_budget(const ToolCall& call, const ToolOutcome& outcome) {
+    if (options_.strict) return {};  // see budget_spent
     // A compile is a compile whether or not it succeeded: the point of the
     // budget is that the model sees compiler output before it edits further,
     // and a failed compile is exactly that.

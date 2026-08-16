@@ -33,6 +33,9 @@ Result<AgentOptions> options_from(const Config& config) {
     options.max_edits_between_compiles = config.max_edits_between_compiles;
     options.max_edit_lines_between_compiles = config.max_edit_lines_between_compiles;
     options.max_edit_size = config.max_edit_size;
+    options.strict = config.strict;
+    options.max_line_length = config.max_line_length;
+    options.drop_old_screenshots = config.drop_old_screenshots;
     options.stall_timeout_seconds = config.stall_timeout_seconds;
     options.connect_timeout_seconds = config.connect_timeout_seconds;
     options.max_thinking_seconds = config.max_thinking_seconds;
@@ -62,8 +65,8 @@ Status run_agent_session(const Config& config, ShaderStore& store, RenderControl
         return std::unexpected(options.error());
     }
 
-    log::info("model {} at {}{}", options->model, options->base_url,
-              options->vision ? "" : " (vision off)");
+    log::info("model {} at {}{}{}", options->model, options->base_url,
+              options->vision ? "" : " (vision off)", options->strict ? " (strict)" : "");
 
     CurlTransport transport(&cancel);
     Agent agent(std::move(*options), store, render, observer, transport, &cancel);

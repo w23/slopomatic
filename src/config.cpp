@@ -86,17 +86,38 @@ std::string usage(Mode mode) {
         "  --retries N       consecutive failures per request before asking\n"
         "                    whether to keep going (default 5; 0 fails at once).\n"
         "                    Asks on the terminal; in a pipe or CI it just fails.\n"
+        "  --strict          nothing is applied that has not been checked: every edit\n"
+        "                    and move must fit --max-edit-size lines, write no line\n"
+        "                    longer than --max-line-length, and compile. Fail any of\n"
+        "                    those and the shader is left exactly as it was and the\n"
+        "                    model is told why. There is no compile tool in this mode:\n"
+        "                    an accepted change is compiled, saved and on screen when\n"
+        "                    the tool returns, with a screenshot of the result unless\n"
+        "                    --no-vision. `write` is refused. --max-edits and\n"
+        "                    --max-edit-lines have nothing left to do and are ignored.\n"
+        "  --max-line-length N\n"
+        "                    longest line a change may write under --strict (default\n"
+        "                    120; 0 for no limit). Lines the shader already had are\n"
+        "                    not judged, so a long line in a hand-written shader does\n"
+        "                    not lock every edit that touches the file.\n"
+        "  --drop-old-screenshots\n"
+        "                    keep only the newest screenshot in the history. Off by\n"
+        "                    default: rewriting the history invalidates the prompt\n"
+        "                    cache, and re-reading a long conversation every request\n"
+        "                    can cost more than the stale images do. Worth it when the\n"
+        "                    context is tight -- --strict returns one image per change.\n"
         "  --max-edits N     edits allowed between compiles (default 3; 0 for no\n"
         "                    limit). Reaching the limit compiles the shader and hands\n"
         "                    the model the result, errors and all.\n"
         "  --max-edit-lines N\n"
         "                    changed lines allowed between compiles (default 50;\n"
         "                    0 for no limit). The other half of the same budget.\n"
-        "  --max-edit-size N lines a single edit may change (default 20; 0 for no\n"
-        "                    limit), counted as the taller of its two sides. Not a\n"
-        "                    budget: a bigger edit is refused outright and the shader\n"
-        "                    is left as it was. The model is told the number in the\n"
-        "                    tool description. `write` is not affected.\n"
+        "  --max-edit-size N lines a single edit may write (default 20; 0 for no\n"
+        "                    limit), counted from new_string alone -- replacing forty\n"
+        "                    lines with three is a three-line edit. Not a budget: a\n"
+        "                    bigger edit is refused outright and the shader is left as\n"
+        "                    it was. The model is told the number in the tool\n"
+        "                    description. `write` is not affected.\n"
         "  --max-iterations N\n"
         "                    model turns per prompt before giving up (default 256).\n"
         "                    Only a stop for a runaway model; 0 means no limit.\n"
@@ -183,6 +204,15 @@ Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
             config.vision = false;
         } else if (!no_more_options && arg == "--enable-write") {
             config.allow_write = true;
+        } else if (!no_more_options && arg == "--strict") {
+            config.strict = true;
+        } else if (!no_more_options && arg == "--drop-old-screenshots") {
+            config.drop_old_screenshots = true;
+        } else if (!no_more_options && arg == "--max-line-length") {
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            if (!parse_int(*value, config.max_line_length) || config.max_line_length < 0)
+                return fail("bad --max-line-length '{}', expected a non-negative integer", *value);
         } else if (!no_more_options && arg == "--size") {
             auto value = value_for(arg);
             if (!value) return std::unexpected(value.error());
