@@ -52,7 +52,7 @@ Screenshots are sent as downscaled PNGs and assume the model has vision. Pass
 ### The edit budget
 
 Editing is bounded between compiles: `--max-edits N` (default 3) and `--max-edit-lines N`
-(default 20). Reaching either does not block the edit — it compiles the shader on the
+(default 50). Reaching either does not block the edit — it compiles the shader on the
 spot and hands the model the result, errors included, along with the edit that spent the
 budget. Every edit result also says how much is left, so the model can compile first.
 
@@ -60,6 +60,24 @@ A model that edits five times before compiling has made five changes it has neve
 the effect of, and when the compile fails it cannot tell which one broke things, so it
 starts rewriting. Compiling early keeps each failure next to its cause. Pass `0` to either
 flag to lift that half of the limit.
+
+The line half is several edits' worth of the per-edit cap below, on purpose: while both
+were 20, two ordinary edits ended the budget and `--max-edits` was never what stopped
+anything.
+
+### The size of one edit
+
+Separately, `--max-edit-size N` (default 20, `0` to lift it) is a hard limit on a single
+`edit`: change more lines than that in one call and the call is **refused**, with the
+shader untouched. The count is the taller of `old_string` and `new_string`, however many
+occurrences the edit replaces — `replace_all` across thirty one-line matches is one line,
+not thirty.
+
+This is the same disease as `write` in a smaller form: asked for one change, a model
+answers with a fifty-line block, and whatever breaks in it cannot be attributed to
+anything. The current limit is part of the `edit` tool's description, so the model knows
+the rule before it trips over it. `write`, being a whole-shader rewrite by definition, is
+not subject to it.
 
 ### Request parameters
 

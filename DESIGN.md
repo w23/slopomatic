@@ -355,7 +355,7 @@ rewritten, so there is nothing new for the compiler to have an opinion about.
 | Tool | Args | Behavior |
 | --- | --- | --- |
 | `read` | — | Full current source, line-numbered (`cat -n` style). |
-| `edit` | `old_string`, `new_string`, `replace_all?` | Exact string replacement. Errors if `old_string` is absent or non-unique (unless `replace_all`). No line/offset addressing. |
+| `edit` | `old_string`, `new_string`, `replace_all?` | Exact string replacement. Errors if `old_string` is absent or non-unique (unless `replace_all`), or if the taller of its two sides exceeds `--max-edit-size` (default 20 lines), which the description states. No line/offset addressing. |
 | `move` | `first`, `last`, `before` | Cut lines `first..last` (1-based, inclusive, as `read` numbers them) and reinsert them in front of line `before`; one past the end means the end. Refuses a range that would land where it started. |
 | `write` | `content` | Replace the whole buffer. **Off unless `--enable-write`.** |
 | `compile` | — | Compile+link on the render thread. On success, swap the live program and save to disk. Returns the driver log either way. |
@@ -385,7 +385,7 @@ No cap on fix-up attempts yet; no automatic revert on repeated failure.
 ### Edit budget
 
 Editing is bounded between compiles: `--max-edits N` (default 3) and `--max-edit-lines N`
-(default 20), either at `0` to remove that half. Reaching a limit does **not** refuse the
+(default 50), either at `0` to remove that half. Reaching a limit does **not** refuse the
 edit — it compiles the shader there and then and folds the compiler's output into the
 result of the edit that spent the budget.
 
@@ -396,8 +396,33 @@ wholesale rewrites. Compiling early keeps every failure attached to the change t
 it. Each edit result also states what is left of the budget, so the model can compile
 before it is compiled for.
 
+The line half is sized as a few edits rather than one. It was 20 — the same number as the
+per-edit cap below — which meant two normal edits spent it, the compile came after almost
+every second edit, and `--max-edits` could never be the limit that fired. 50 leaves the
+count of edits as the thing that usually triggers the compile, and the line total as the
+backstop for a run of unusually large ones.
+
+Alongside it, and unrelated to compiling, is a **hard cap on one edit**: `--max-edit-size
+N` (default 20, `0` to lift it). An `edit` whose larger side is taller than `N` lines is
+*refused* — the shader is left exactly as it was, and the model is told the size it asked
+for and the size it may have. This is the other failure mode of the same illness: a model
+told to change the sky colour that answers with a fifty-line replacement has stopped
+working in steps, and letting that through and compiling it does not help, because there
+is no way to attribute what breaks. The number of occurrences does not enter the count —
+`replace_all` over thirty one-line matches is a one-line idea repeated, not a thirty-line
+rewrite — although the compile budget still charges for all thirty.
+
+The limit is written into the `edit` tool's own description (`tool_specs` builds the text
+from `ToolOptions::max_edit_size`), so a model reads the rule before it can break it.
+Teaching by refusal alone costs a full round trip, and models that discover the limit that
+way have been seen to conclude that editing is broken and reach for `write`. `write`
+is exempt: it exists to replace the whole shader, so any size limit on it would refuse
+every call it was enabled for — it stays governed by `--enable-write` alone.
+
 Mechanically: tools report `ToolOutcome::lines_changed`, and the turn loop owns the
-counters and the policy — `tools.cpp` stays a stateless dispatcher. A compile refills the
+counters and the policy — `tools.cpp` stays a stateless dispatcher. The hard cap is the
+one exception, and deliberately so: it is a property of a single call, decided from its
+arguments before the store is touched, and nothing about it needs history. A compile refills the
 budget whether it succeeded or not, because seeing the compiler is the point. The forced
 compile publishes its own `ToolCall`/`ToolResult` events so it is visible as a call rather
 than as text inside someone else's, but in the history it has to ride inside the edit's

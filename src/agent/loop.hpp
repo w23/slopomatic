@@ -38,7 +38,12 @@ struct AgentOptions {
     // model is not blocked from editing: it is stopped from editing blind.
     // 0 on either removes that half of the budget.
     int max_edits_between_compiles = 3;
-    int max_edit_lines_between_compiles = 20;
+    int max_edit_lines_between_compiles = 50;
+
+    // The hard limit on one edit, handed to the tools and stated in the edit
+    // tool's description. Refuses rather than compiles; see ToolOptions. 0 = no
+    // limit.
+    int max_edit_size = 20;
 
     // Consecutive failures tolerated per request, after which the user is asked
     // whether to keep going (AgentObserver::on_retry_exhausted). The budget is

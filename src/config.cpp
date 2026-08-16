@@ -90,8 +90,13 @@ std::string usage(Mode mode) {
         "                    limit). Reaching the limit compiles the shader and hands\n"
         "                    the model the result, errors and all.\n"
         "  --max-edit-lines N\n"
-        "                    changed lines allowed between compiles (default 20;\n"
+        "                    changed lines allowed between compiles (default 50;\n"
         "                    0 for no limit). The other half of the same budget.\n"
+        "  --max-edit-size N lines a single edit may change (default 20; 0 for no\n"
+        "                    limit), counted as the taller of its two sides. Not a\n"
+        "                    budget: a bigger edit is refused outright and the shader\n"
+        "                    is left as it was. The model is told the number in the\n"
+        "                    tool description. `write` is not affected.\n"
         "  --max-iterations N\n"
         "                    model turns per prompt before giving up (default 256).\n"
         "                    Only a stop for a runaway model; 0 means no limit.\n"
@@ -233,6 +238,11 @@ Result<CliResult> parse_args(Mode mode, int argc, char** argv) {
             if (!parse_int(*value, config.max_edit_lines_between_compiles) ||
                 config.max_edit_lines_between_compiles < 0)
                 return fail("bad --max-edit-lines '{}', expected a non-negative integer", *value);
+        } else if (!no_more_options && arg == "--max-edit-size") {
+            auto value = value_for(arg);
+            if (!value) return std::unexpected(value.error());
+            if (!parse_int(*value, config.max_edit_size) || config.max_edit_size < 0)
+                return fail("bad --max-edit-size '{}', expected a non-negative integer", *value);
         } else if (!no_more_options && arg == "--stall-timeout") {
             auto value = value_for(arg);
             if (!value) return std::unexpected(value.error());

@@ -532,6 +532,41 @@ def agent_write_refused():
 
 
 @scenario
+def agent_edit_size_refused():
+    """An edit bigger than --max-edit-size is refused outright: the shader keeps
+    its old contents, the model is told the size it may have, and the limit was
+    in the tool description before it ever tried."""
+    path = shader("0.0, 0.0, 1.0", name="bigedit.glsl")
+    # Four lines of new text against a limit of three.
+    too_much = "vec3 c = vec3(1.0, 0.0, 0.0);\n// one\n// two\n// three"
+
+    def script(n):
+        return {
+            0: [call("edit", json.dumps({"old_string": "0.0, 0.0, 1.0",
+                                         "new_string": too_much}))],
+            1: [call("edit", json.dumps({"old_string": "0.0, 0.0, 1.0",
+                                         "new_string": "1.0, 0.0, 0.0"}))],
+            2: [call("compile", "{}")],
+        }.get(n, [say("Smaller step instead.")])
+
+    with MockAPI(script) as api:
+        done = run(["--size", "16x16", "--max-edit-size", "3", "--prompt", "make it red", path],
+                   env={"SLOPOMATIC_API_URL": api.url})
+        check(done.returncode == 0, f"exit {done.returncode}: {done.stderr[-400:]}")
+
+        edit = next(t["function"] for t in api.seen[0]["body"]["tools"]
+                    if t["function"]["name"] == "edit")
+        check("at most 3 lines" in edit["description"],
+              f"the limit was not advertised: {edit['description']}")
+        check(any("the limit is 3" in s["last"] for s in api.seen),
+              "the refusal never reached the model")
+
+    saved = open(path).read()
+    check("1.0, 0.0, 0.0" in saved, "the smaller edit that followed did not land")
+    check("// three" not in saved, "the oversized edit was applied anyway")
+
+
+@scenario
 def agent_no_vision():
     path = shader(name="nv.glsl")
     with MockAPI(lambda n: [say("ok")]) as api:

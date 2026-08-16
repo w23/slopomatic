@@ -221,8 +221,9 @@ TEST_CASE("the edit budget says what is left of it") {
     // Sent to the model with the edit's own result, so it can choose to
     // compile before the budget does it for it.
     const std::string reported = last_tool_message(transport, 1);
+    // The defaults: 3 edits and 50 lines, one line of which this edit spent.
     CHECK(reported.find("2 more edit(s)") != std::string::npos);
-    CHECK(reported.find("19 more changed line(s)") != std::string::npos);
+    CHECK(reported.find("49 more changed line(s)") != std::string::npos);
     CHECK(render.compiles == 1);  // the model's own compile, not a forced one
 }
 

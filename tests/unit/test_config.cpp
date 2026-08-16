@@ -106,7 +106,7 @@ TEST_CASE("--max-edits and --max-edit-lines bound editing between compiles") {
     auto bare = parse(Mode::Headless, {});
     REQUIRE(bare.has_value());
     CHECK(bare->config.max_edits_between_compiles == 3);
-    CHECK(bare->config.max_edit_lines_between_compiles == 20);
+    CHECK(bare->config.max_edit_lines_between_compiles == 50);
 
     auto parsed = parse(Mode::Windowed, {"--max-edits", "1", "--max-edit-lines", "5"});
     REQUIRE(parsed.has_value());
@@ -122,6 +122,26 @@ TEST_CASE("--max-edits and --max-edit-lines bound editing between compiles") {
     CHECK_FALSE(parse(Mode::Headless, {"--max-edits", "-1"}).has_value());
     CHECK_FALSE(parse(Mode::Headless, {"--max-edits", "some"}).has_value());
     CHECK_FALSE(parse(Mode::Headless, {"--max-edit-lines"}).has_value());
+}
+
+TEST_CASE("--max-edit-size caps one edit rather than the run of them") {
+    clear_env();
+    auto bare = parse(Mode::Headless, {});
+    REQUIRE(bare.has_value());
+    CHECK(bare->config.max_edit_size == 20);
+
+    auto parsed = parse(Mode::Windowed, {"--max-edit-size", "6"});
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->config.max_edit_size == 6);
+
+    // 0 is "no limit", not "no edits" -- the same spelling as the budget flags.
+    auto unlimited = parse(Mode::Headless, {"--max-edit-size", "0"});
+    REQUIRE(unlimited.has_value());
+    CHECK(unlimited->config.max_edit_size == 0);
+
+    CHECK_FALSE(parse(Mode::Headless, {"--max-edit-size", "-1"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--max-edit-size", "twenty"}).has_value());
+    CHECK_FALSE(parse(Mode::Headless, {"--max-edit-size"}).has_value());
 }
 
 TEST_CASE("--stall-timeout and --connect-timeout take non-negative seconds") {

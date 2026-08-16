@@ -86,6 +86,7 @@ set(SLOP_IT_CASES
   agent_no_vision       # screenshot tool withheld
   agent_write_refused   # write is off by default, and says so when called
   agent_edit_budget     # editing past the budget compiles without being asked
+  agent_edit_size_refused # one edit over --max-edit-size is refused, not applied
   agent_move_block      # rearranging lines without retyping them
   agent_request_params  # --params reaches the wire; a bad one stops the run
   agent_repairs_shader  # a shader broken at startup gets fixed

@@ -55,11 +55,25 @@ ToolOutcome run_read(ShaderStore& store) {
     return success(store.numbered());
 }
 
-ToolOutcome run_edit(const json& args, ShaderStore& store) {
+ToolOutcome run_edit(const json& args, ShaderStore& store, int max_edit_size) {
     auto old_text = required_string(args, "old_string");
     if (!old_text) return failure(old_text.error().message);
     auto new_text = required_string(args, "new_string");
     if (!new_text) return failure(new_text.error().message);
+
+    // Checked before anything is replaced, so a refused edit leaves the shader
+    // untouched. The size of one edit is the taller of its two sides -- turning
+    // one line into ten is a ten-line change, and so is the reverse -- and the
+    // number of occurrences does not enter into it: replace_all over thirty
+    // one-line matches is a one-line idea repeated, not a thirty-line rewrite.
+    if (const int span = std::max({count_lines(*old_text), count_lines(*new_text), 1});
+        max_edit_size > 0 && span > max_edit_size)
+        return failure(std::format(
+            "this edit would change {} lines at once, and the limit is {}. Nothing was "
+            "changed. Split it into steps that each stay under the limit, and compile "
+            "between them -- that is also how you find out which step broke the shader. "
+            "To move code rather than rewrite it, use move.",
+            span, max_edit_size));
 
     const bool all = args.value("replace_all", false);
     auto replaced = store.replace(*old_text, *new_text, all);
@@ -143,10 +157,21 @@ std::vector<ToolSpec> tool_specs(const ToolOptions& options) {
                      "Read the current GLSL fragment shader, with line numbers.",
                      R"({"type":"object","properties":{},"required":[]})"});
 
+    // The size limit is stated here, in the tool the model reads before it
+    // calls anything, because the alternative is teaching it by refusal: a
+    // whole round trip spent on an edit that was never going to be applied.
+    std::string edit_description =
+        "Replace an exact string in the shader. old_string must appear exactly once "
+        "unless replace_all is true. Edits are not visible until you call compile.";
+    if (options.max_edit_size > 0)
+        edit_description += std::format(
+            " One call may change at most {} lines -- the count is the taller of old_string "
+            "and new_string, however many occurrences it replaces -- and a bigger edit is "
+            "refused without changing anything. Work in steps under that size.",
+            options.max_edit_size);
+
     specs.push_back(
-        {"edit",
-         "Replace an exact string in the shader. old_string must appear exactly once "
-         "unless replace_all is true. Edits are not visible until you call compile.",
+        {"edit", std::move(edit_description),
          R"({"type":"object","properties":{
               "old_string":{"type":"string","description":"exact text to replace"},
               "new_string":{"type":"string","description":"replacement text"},
@@ -202,7 +227,7 @@ ToolOutcome dispatch_tool(std::string_view name, std::string_view arguments_json
     }
 
     if (name == "read") return run_read(store);
-    if (name == "edit") return run_edit(args, store);
+    if (name == "edit") return run_edit(args, store, options.max_edit_size);
     if (name == "move") return run_move(args, store);
     if (name == "write") {
         // Called despite not being offered: say why, rather than letting a

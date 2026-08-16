@@ -21,6 +21,18 @@ struct ToolOptions {
     // rewrite the entire file to change two lines, and lose things they had no
     // reason to touch on the way. See DESIGN.md.
     bool write = false;
+
+    // The most lines one `edit` call may change, counted as the larger of its
+    // two sides. Over that the call is refused outright and the shader is left
+    // exactly as it was -- unlike the compile budget in AgentOptions, which
+    // lets the edit through and compiles after it. The number is written into
+    // the tool's own description, so the model is told the rule before it can
+    // break it rather than only after. 0 removes the limit.
+    //
+    // `write` is deliberately exempt: it exists to replace the whole shader,
+    // and a length limit on it would mean refusing every call it was enabled
+    // for. It is off by default for that same reason.
+    int max_edit_size = 20;
 };
 
 // Five tools, dispatched by a switch on the name. No registry, no plugins.

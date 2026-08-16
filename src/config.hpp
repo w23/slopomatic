@@ -72,8 +72,19 @@ struct Config {
     // compile finally fails it has no idea which one did it. Whichever limit
     // is reached first triggers the compile, and its errors come back with the
     // edit that spent the budget. 0 on either removes that half.
+    //
+    // The line half is deliberately several edits' worth of the per-edit cap
+    // below: at 20 it was the same number, so two ordinary edits ended the
+    // budget and --max-edits could never be what stopped anything.
     int max_edits_between_compiles = 3;
-    int max_edit_lines_between_compiles = 20;
+    int max_edit_lines_between_compiles = 50;
+
+    // The most lines a single `edit` call may change. A separate thing from the
+    // budget above: that one lets a large edit through and compiles it, this
+    // one refuses it and leaves the shader alone. A model asked for one small
+    // change that answers with a fifty-line replacement has stopped working in
+    // steps, and the cheapest way to say so is to not apply it. 0 = no limit.
+    int max_edit_size = 20;
 
     // Model turns (one API request plus its tool calls) allowed per prompt
     // before the turn is abandoned. Only a runaway stop, so it is set high

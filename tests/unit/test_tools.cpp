@@ -105,6 +105,84 @@ TEST_CASE("edit and write leave the change invisible until compile") {
     CHECK(render.compiles == 0);  // nothing reached the GPU
 }
 
+TEST_CASE("an edit over the size limit is refused without changing anything") {
+    TempDir dir;
+    // Six lines, so a whole-file replacement is over a limit of five.
+    auto store = ShaderStore::load(dir.file("s.glsl", "a\nb\nc\nd\ne\nf\n"));
+    REQUIRE(store.has_value());
+    FakeRender render{&*store};
+    const ToolOptions limited{.screenshot = true, .write = true, .max_edit_size = 5};
+
+    SUBCASE("too many lines replaced") {
+        const auto outcome =
+            dispatch_tool("edit", R"({"old_string":"a\nb\nc\nd\ne\nf\n","new_string":"x\n"})",
+                          *store, render, limited);
+        CHECK_FALSE(outcome.ok);
+        CHECK(outcome.text.find("would change 6 lines") != std::string::npos);
+        CHECK(outcome.text.find("the limit is 5") != std::string::npos);
+        CHECK(outcome.lines_changed == 0);
+        CHECK(store->source() == "a\nb\nc\nd\ne\nf\n");
+        CHECK_FALSE(store->dirty());  // refused, not applied and then undone
+    }
+
+    SUBCASE("too many lines written, from a one-line match") {
+        const auto outcome = dispatch_tool(
+            "edit", R"({"old_string":"a","new_string":"1\n2\n3\n4\n5\n6"})", *store, render,
+            limited);
+        CHECK_FALSE(outcome.ok);
+        CHECK(outcome.text.find("would change 6 lines") != std::string::npos);
+        CHECK_FALSE(store->dirty());
+    }
+
+    SUBCASE("exactly at the limit is allowed") {
+        const auto outcome = dispatch_tool(
+            "edit", R"({"old_string":"a","new_string":"1\n2\n3\n4\n5"})", *store, render, limited);
+        CHECK(outcome.ok);
+        CHECK(store->dirty());
+    }
+
+    SUBCASE("occurrences do not count towards the limit") {
+        // replace_all over every line: five lines changed, one line per edit.
+        store->set_source("q\nq\nq\nq\nq\n");
+        const auto outcome = dispatch_tool(
+            "edit", R"({"old_string":"q","new_string":"r","replace_all":true})", *store, render,
+            limited);
+        CHECK(outcome.ok);
+        CHECK(store->source() == "r\nr\nr\nr\nr\n");
+        // ...but the compile budget still sees all five, as it always did.
+        CHECK(outcome.lines_changed == 5);
+    }
+
+    SUBCASE("0 means no limit") {
+        const auto outcome =
+            dispatch_tool("edit", R"({"old_string":"a\nb\nc\nd\ne\nf\n","new_string":"x\n"})",
+                          *store, render, {.max_edit_size = 0});
+        CHECK(outcome.ok);
+        CHECK(store->source() == "x\n");
+    }
+
+    SUBCASE("write is exempt: it exists to replace everything") {
+        const auto outcome = dispatch_tool(
+            "write", R"({"content":"1\n2\n3\n4\n5\n6\n7\n"})", *store, render, limited);
+        CHECK(outcome.ok);
+        CHECK(store->source() == "1\n2\n3\n4\n5\n6\n7\n");
+    }
+}
+
+TEST_CASE("the edit tool tells the model the current size limit") {
+    auto edit_description = [](const ToolOptions& options) {
+        for (const auto& spec : tool_specs(options))
+            if (spec.name == "edit") return spec.description;
+        return std::string{};
+    };
+
+    CHECK(edit_description({}).find("at most 20 lines") != std::string::npos);
+    CHECK(edit_description({.max_edit_size = 7}).find("at most 7 lines") != std::string::npos);
+    // Nothing to promise when there is no limit, and a sentence about one would
+    // be a lie the model would work around.
+    CHECK(edit_description({.max_edit_size = 0}).find("at most") == std::string::npos);
+}
+
 TEST_CASE("move rearranges lines and costs nothing from the edit budget") {
     TempDir dir;
     auto store = ShaderStore::load(dir.file("s.glsl", "a\nb\nc\nd\n"));

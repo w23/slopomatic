@@ -97,7 +97,7 @@ Agent::Agent(AgentOptions options, ShaderStore& store, RenderControl& render,
       observer_(observer),
       transport_(transport),
       cancel_(cancel),
-      tool_options_(ToolOptions{options_.vision, options_.allow_write}),
+      tool_options_(ToolOptions{options_.vision, options_.allow_write, options_.max_edit_size}),
       tools_(tool_specs(tool_options_)) {
     history_.push_back(Message{Role::System, system_prompt(options_), {}, {}, {}});
 }
