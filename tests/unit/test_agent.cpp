@@ -94,8 +94,11 @@ TEST_CASE("the system prompt describes the run it is actually in") {
     };
 
     const std::string ordinary = prompt_for(fast_options());
-    CHECK(ordinary.find("screenshot it and check") != std::string::npos);
-    CHECK(ordinary.find("few edits between compiles") != std::string::npos);
+    CHECK(ordinary.find("make a screenshot") != std::string::npos);
+    CHECK(ordinary.find("changes between two compiles") != std::string::npos);
+    // The step size is stated as the number the edit tool will actually
+    // enforce, so the model plans in steps that can be accepted.
+    CHECK(ordinary.find("at most 20 lines") != std::string::npos);
     // The invariants a shader stops working without.
     CHECK(ordinary.find("#version 330 core") != std::string::npos);
     CHECK(ordinary.find("v4FragColor") != std::string::npos);
@@ -111,10 +114,27 @@ TEST_CASE("the system prompt describes the run it is actually in") {
         options.strict = true;
         const std::string prompt = prompt_for(options);
         CHECK(prompt.find("There is no compile step") != std::string::npos);
-        CHECK(prompt.find("compiled and on screen before the tool answers") != std::string::npos);
+        CHECK(prompt.find("puts it on the screen before it answers you") != std::string::npos);
         // The budget sentence would be about a compile that cannot happen.
-        CHECK(prompt.find("compiled for you") == std::string::npos);
+        CHECK(prompt.find("compiles the shader for you") == std::string::npos);
         CHECK(prompt.find("#version 330 core") != std::string::npos);  // the rest stands
+    }
+
+    SUBCASE("the step size follows the option, in either mode") {
+        auto options = fast_options();
+        options.max_edit_size = 7;
+        CHECK(prompt_for(options).find("at most 7 lines") != std::string::npos);
+        options.strict = true;
+        CHECK(prompt_for(options).find("at most 7 lines") != std::string::npos);
+    }
+
+    SUBCASE("no size limit, no number to promise") {
+        auto options = fast_options();
+        options.max_edit_size = 0;
+        const std::string prompt = prompt_for(options);
+        CHECK(prompt.find("at most") == std::string::npos);
+        // The rule the number was qualifying stands on its own.
+        CHECK(prompt.find("Never rewrite a large part") != std::string::npos);
     }
 
     SUBCASE("no budget, no claim that there is one") {
@@ -122,8 +142,8 @@ TEST_CASE("the system prompt describes the run it is actually in") {
         options.max_edits_between_compiles = 0;
         options.max_edit_lines_between_compiles = 0;
         const std::string prompt = prompt_for(options);
-        CHECK(prompt.find("compiled for you") == std::string::npos);
-        CHECK(prompt.find("one step at a time") != std::string::npos);  // the rest stands
+        CHECK(prompt.find("compiles the shader for you") == std::string::npos);
+        CHECK(prompt.find("Do these steps for each change") != std::string::npos);  // the rest stands
     }
 }
 

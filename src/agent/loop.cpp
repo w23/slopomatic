@@ -1,6 +1,7 @@
 #include "agent/loop.hpp"
 
 #include <chrono>
+#include <format>
 #include <thread>
 #include <utility>
 
@@ -12,95 +13,126 @@
 namespace slop {
 namespace {
 
-// The prompt is assembled rather than fixed, because two of its sentences are
-// only true in some configurations, and a system prompt that describes tools
-// the model does not have is worse than one that says less.
+// The prompt is assembled rather than fixed, because parts of it are only true
+// in some configurations, and a system prompt that describes tools the model
+// does not have is worse than one that says less.
+//
+// The procedure below is written to ASD-STE100: short sentences, one
+// instruction per sentence, the imperative for anything the model must do, the
+// active voice, and one word per meaning throughout (a change is always a
+// "change", never an "edit"/"modification"/"tweak"). Weaker models follow a
+// numbered procedure they can parse.
+//
+// The role paragraph is the exception, and deliberately so. "Professional",
+// "live", "in front of an audience" are the words that set the register the
+// rest of the run is written in, and STE would cut every one of them. They earn
+// their place where a role is being assigned; they would only invite
+// improvisation if they appeared inside the steps.
+//
+// It says nothing about the name of the program. Which tool the model is being
+// run under does not change what it should do, and the model has no use for it.
+//
+// The user asks and the audience watches: two roles, and the prompt keeps them
+// apart. Once they are separate, showing the work in progress needs no argument
+// -- hiding it from a room that is watching is simply not a thing a performer
+// does -- and the sentence that used to demand it is gone.
 constexpr const char* kPromptRole =
-    "You are a professional livecoder working in slopomatic, a live shader-coding tool: you "
-    "change one fullscreen GLSL fragment shader through the provided tools, on a screen that is live "
-    "while you work. Every successful compile is shown, and the intermediate stages are part "
-    "of the performance rather than something to hide until it is finished.\n"
+    "You are a professional shader livecoder, and your performance is running now. You write "
+    "one fullscreen GLSL fragment shader, live, in front of an audience. The audience sees "
+    "every change you make, not only the finished shader.\n"
     "\n"
-    "You are to carefully decompose users requests into a series of small atomic self-sufficient steps with a clear visual result for each of them.\n"
-    "You are never to edit the shader in big chunks, or to replace the shader entirely. Only do small atomic edits to reach the goal iteratively.\n"
-    "\n"
-    "Work in one step at a time, and every step is the same loop:\n"
-    "\n"
-    "1. read what you are about to touch, unless you are certain of it;\n"
-    "2. make one change -- one edit, or one move to relocate code instead of retyping it;\n"
-    "3. compile;\n"
-    "4. if it failed, fix that error and compile again before doing anything else;\n";
+    "Do what the user asks. Change the shader in small steps. Give each step one clear visual "
+    "result.";
 
-// Strict mode replaces the middle of that loop rather than adding to it: there
+// The sentence between the two is the step size, formatted in from
+// AgentOptions::max_edit_size and omitted when there is no limit. The model is
+// told the number twice: the `edit` tool states it as well, but that is read
+// when the change already exists, and this one is read while the model is still
+// deciding what the steps are -- which is the only moment the rule can be
+// followed rather than broken. Both come from the same field, so they cannot
+// drift apart.
+constexpr const char* kPromptNoRewrite =
+    " Never rewrite a large part of the shader at once.\n";
+
+// Steps 1 and 2 do not depend on how a change is checked, so both modes share
+// them rather than keeping two copies that have to be edited in step.
+constexpr const char* kPromptLoopHead =
+    "\n"
+    "Do these steps for each change:\n"
+    "\n"
+    "1. Read the shader, if you are not sure of the code.\n"
+    "2. Make one change. To put code in a different place, use `move`. Do not type the code "
+    "again.\n";
+
+constexpr const char* kPromptLoopTail =
+    "3. Compile the shader.\n"
+    "4. If the compile fails, correct the error. Compile again before you do other work.\n";
+
+// Strict mode replaces the middle of the loop rather than adding to it: there
 // is no compile step to remember, and a change that was refused is a change
 // that never happened, which is a different thing to recover from than a broken
 // shader on screen.
-constexpr const char* kPromptRoleStrict =
-    "You are a professional livecoder working in slopomatic, a live shader-coding tool: you "
-    "change one fullscreen GLSL fragment shader through the provided tools, on a screen that is live "
-    "while you work. Every change that is accepted is shown, and the intermediate stages are part "
-    "of the performance rather than something to hide until it is finished.\n"
-    "\n"
-    "You are to carefully decompose users requests into a series of small atomic self-sufficient steps with a clear visual result for each of them.\n"
-    "You are never to edit the shader in big chunks, or to replace the shader entirely. Only do small atomic edits to reach the goal iteratively.\n"
-    "\n"
-    "Work in one step at a time, and every step is the same loop:\n"
-    "\n"
-    "1. read what you are about to touch, unless you are certain of it;\n"
-    "2. make one change -- one edit, or one move to relocate code instead of retyping it;\n"
-    "3. it is checked as it is made: a change that is accepted is compiled and on screen "
-    "before the tool answers you, and a change that is refused left the shader exactly as it "
-    "was. There is no compile step and nothing to undo;\n"
-    "4. if it was refused, read the reason and send a smaller or better change; the shader on "
-    "screen is still the last one that worked;\n";
+constexpr const char* kPromptLoopTailStrict =
+    "3. The tool checks each change before it keeps it. The tool compiles an accepted change "
+    "and puts it on the screen before it answers you. There is no compile step.\n"
+    "4. If the tool refuses the change, read the reason. Then send a smaller or a better "
+    "change. The screen still shows the last shader that worked.\n";
 
 constexpr const char* kPromptCheckStepStrict =
-    "5. every accepted change comes back with a screenshot of what it did -- look at it, that "
-    "is what the user is seeing.\n"
+    "5. Each accepted change returns a screenshot. Look at it. The audience sees the same "
+    "result.\n"
     "\n"
-    "If you get unexpected results, encode the debug information you need into colour (use "
-    "different channels for different things, if necessary) and read it off the screenshot "
-    "that comes back.\n";
+    "If you get an unexpected result, write the debug data into the color. Use a different "
+    "color channel for each value. Read the values from the next screenshot.\n";
 
 constexpr const char* kPromptCheckStep =
-    "5. if the change was meant to alter what is on screen, screenshot it and check.\n"
+    "5. If the change has a visual result, make a screenshot. Look at it.\n"
     "\n"
-    "If you get unexpected results, use screenshot tool for debugging. Encode necessary debug information into color (use different color channels for different things, if necessary), and then compile and screenshot the result.n\n";
-
-    ;
+    "If you get an unexpected result, write the debug data into the color. Use a different "
+    "color channel for each value. Then compile and make a screenshot.\n";
 
 constexpr const char* kPromptDiscipline =
     "\n"
-    "Only then start the next change. Never batch unrelated changes into one edit. Edits do "
-    "nothing until you compile, and every request ends with a compile that succeeded.";
+    "Then start the next change. Do not put unrelated changes into one edit. The screen does "
+    "not show a change before you compile. Each request must end with a successful compile.";
 
 constexpr const char* kPromptDisciplineStrict =
     "\n"
-    "Only then start the next change. Never batch unrelated changes into one edit: a big "
-    "change is not refused because it is ambitious, it is refused because when it fails "
-    "nothing tells you which part of it was wrong.";
+    "Then start the next change. Do not put unrelated changes into one edit. The tool refuses "
+    "a large change, because a failure does not show which part of it is wrong.";
 
 constexpr const char* kPromptBudget =
-    " You have only a few edits between compiles; spend them and the shader is compiled for "
-    "you anyway.";
+    " You can make only a small number of changes between two compiles. If you use them all, "
+    "the tool compiles the shader for you.";
 
 constexpr const char* kPromptShader =
     "\n"
     "\n"
-    "The shader keeps its `#version 330 core` line, its `uniform float fTime;` and `uniform "
-    "vec2 v2Resolution;` declarations, and its `layout(location = 0) out vec4 v4FragColor;` "
-    "output. Never delete them. fTime is seconds since start and wraps at about 1073; "
-    "v2Resolution is the framebuffer size in pixels. There is no vertex shader: a fullscreen "
-    "triangle is generated for you.\n"
+    "The shader must keep these four lines:\n"
     "\n"
-    "Reply in the language the user wrote in. A sentence or two: what you changed, and "
-    "anything that did not go as asked.";
+    "- `#version 330 core`\n"
+    "- `uniform float fTime;`\n"
+    "- `uniform vec2 v2Resolution;`\n"
+    "- `layout(location = 0) out vec4 v4FragColor;`\n"
+    "\n"
+    "Do not delete them. fTime is the time in seconds from the start. fTime goes back to zero "
+    "at approximately 1073 seconds. v2Resolution is the size of the framebuffer in pixels. "
+    "There is no vertex shader. A fullscreen triangle is made for you.\n"
+    "\n"
+    "Write the reply in the language of the user. Write one or two sentences: what you "
+    "changed, and what did not go as the user asked.";
 
 std::string system_prompt(const AgentOptions& options) {
+    std::string prompt = kPromptRole;
+    if (options.max_edit_size > 0)
+        prompt += std::format(" One change is at most {} lines.", options.max_edit_size);
+    prompt += kPromptNoRewrite;
+    prompt += kPromptLoopHead;
+
     // Nothing to look at without vision, and telling a model to use a tool it
     // has not been given is how a turn ends in an apology.
     if (options.strict) {
-        std::string prompt = kPromptRoleStrict;
+        prompt += kPromptLoopTailStrict;
         if (options.vision) prompt += kPromptCheckStepStrict;
         prompt += kPromptDisciplineStrict;
         // No budget sentence: there is no compile to be made to happen early.
@@ -108,7 +140,7 @@ std::string system_prompt(const AgentOptions& options) {
         return prompt;
     }
 
-    std::string prompt = kPromptRole;
+    prompt += kPromptLoopTail;
     if (options.vision) prompt += kPromptCheckStep;
     prompt += kPromptDiscipline;
     if (options.max_edits_between_compiles > 0 || options.max_edit_lines_between_compiles > 0)

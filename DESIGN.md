@@ -322,27 +322,57 @@ matters most under `--strict`, which returns an image per accepted change.
 
 ### System prompt
 
-Short, and **assembled rather than fixed**: two of its sentences are only true in some
+Short, and **assembled rather than fixed**: parts of it are only true in some
 configurations, and a prompt describing tools the model has not been given is worse than
-one that says less. The screenshot step is omitted under `--no-vision`, and the sentence
-about the edit budget when both halves of it are `0`. `--strict` swaps the middle of the
-loop rather than adding to it: there is no compile step to remember, and a change that was
-refused never happened, which is a different thing to recover from than a broken shader on
-screen.
+one that says less. The screenshot step is omitted under `--no-vision`, the sentence about
+the edit budget when both halves of it are `0`, and the step size when `--max-edit-size` is
+`0`. `--strict` swaps the middle of the loop rather than adding to it: there is no compile
+step to remember, and a change that was refused never happened, which is a different thing
+to recover from than a broken shader on screen. Only steps 3 and 4 differ between the two
+modes; the role, the size rule and steps 1 and 2 are one copy shared by both.
 
-It states: you are a professional livecoder, working on one GLSL fragment shader through
-the tools, on a screen that is live -- the intermediate stages are the performance, not a
-draft to hide. Then one hard rule, as a numbered loop: read, make **one** change, compile,
-fix what failed before doing anything else, look at the result if it was meant to be
-visible. Never batch unrelated changes. Then the invariants the file cannot lose
-(`#version`, the two uniforms, the output, no vertex shader), and how to answer: in the
-user's own language, a sentence or two.
+It opens by assigning a role: you are a professional shader livecoder, your performance is
+running now, you write one fullscreen GLSL fragment shader live in front of an audience,
+and the audience sees every change you make -- not only the finished shader. **The user and
+the audience are two roles, not one.** The user asks; the audience watches. Keeping them
+apart is what makes working in visible steps obvious rather than an arbitrary demand: a
+performer does not hide the work from a room that is watching it. An earlier version said
+`do not hide your work until it is complete` and had to, because it had only one party in
+it.
+
+Then the size rule: do what the user asks, change the shader in small steps, one clear
+visual result each, **one change is at most N lines**, never a large rewrite at once. `N`
+is `max_edit_size` formatted in, the same field that reaches the `edit` tool description
+through `ToolOptions`, so the two statements cannot drift apart. Saying it twice is the
+point: the tool states it when a change already exists, and a rule about how big a change
+should be is only useful before there is one. Then the loop as numbered steps: read, make
+**one** change, compile, fix what failed before doing anything else, look at the result if
+it was meant to be visible. Never batch unrelated changes. Then the invariants the file
+cannot lose (`#version`, the two uniforms, the output, no vertex shader), and how to
+answer: in the user's own language, a sentence or two.
+
+The prompt does not name the program it is running in. Which tool is hosting the model does
+not change what the model should do.
 
 The loop is spelled out as steps rather than described as a principle because that is what
-weaker models actually follow. What the prompt deliberately does not carry: performance
-advice, demoscene idioms, or any aesthetic opinion. Nothing there would survive contact
-with a specific request, and the one invariant worth having -- broken code never reaches
-the screen -- is enforced by the compile-and-swap, not by asking.
+weaker models actually follow. For the same reason the procedure is written to
+**ASD-STE100**: short sentences, one instruction per sentence, the imperative for anything
+the model must do, the active voice, and one word per meaning throughout -- a change is
+always a "change", never an "edit", a "tweak" or a "modification".
+
+**The role paragraph is the exception**, and STE is applied moderately rather than
+literally for exactly this reason. "Professional", "live", "in front of an audience" are
+the words STE would cut first, and they are the ones doing the work there: a role assigned
+in those terms is answered in those terms. They pay off where a role is being set and
+nowhere else -- inside the numbered steps the same colour would read as licence to
+improvise, which is the one thing the steps exist to prevent. The style is a constraint on
+the prompt only. This file, the tool descriptions and the code comments are written
+normally.
+
+What the prompt deliberately does not carry: optimisation advice, demoscene idioms, or any
+aesthetic opinion. Nothing there would survive contact with a specific request, and the one
+invariant worth having -- broken code never reaches the screen -- is enforced by the
+compile-and-swap, not by asking.
 
 ### Tools
 
