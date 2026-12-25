@@ -20,13 +20,14 @@ sudo apt install -y libegl1-mesa-dev mesa-common-dev libegl-mesa0 libgl1-mesa-dr
 
 Also uses SDL3, nlohmann/json, and Dear ImGui. These are fetched by CMake at build time if they're it not installed.
 
+To build it, run:
 ```sh
 cmake -Bbuild -GNinja
 cmake --build build
 ```
 
 ## Running
-1. Start your favorite inference engine with your favorite model *with vision*. Models starting from something as small and old as Qwen3.8-27B are pretty good at it.
+1. Start your favorite inference engine with your favorite model *with vision*. Models beginning from something as small and old as Qwen3.8-27B (Aug 2026) are pretty good at it.
 
 2. Set up inference URL and model name, and start the app
 ```sh
@@ -56,7 +57,7 @@ or use  `--params '<json>'` like this:
 
 ## How it works
 
-The entire program has been 100% vibe-coded in Claude Code with default Opus 5 model (no local models available to me at the time, early 2026-08, were good enough to one-shot something like this). I have not looked at the code at all. Have no idea what is going on there, and don't care.
+The entire program has been 100% vibe-coded in Claude Code with default Opus 5 model (no local models available to me at the time in early 2026-08, were good enough to one-shot something like this). I have not looked at the code at all, and have no idea what is going on there.
 
 On an architectural level, it behaves the same was as any other AI coding tool. It has:
 - builtin system prompt that instructs it to behave as a GLSL shader live coder performer
@@ -70,8 +71,8 @@ There are some guardrails to steer it from one-shotting the entire shader in a s
 Otherwise it's pretty minimalistic, there's only one long context, no clever context management or compaction or anything like that.
 
 ## Examples
-
-- TBD Q3827b утро в сосновом лесу
+- Qwen3.6-35B-A3B (Apr 2026) running on a "gaming" laptop from 2021 with 8G of VRAM can barely make it: <img width="1280" alt="image" src="https://github.com/user-attachments/assets/65c81c6d-2344-48d6-b06e-b24d4a1cbc46" />
+- Qwen3.8-27B (Aug 2026) when asked to draw literally just "утро в сосновом лесу" ("morning in a pine forest"), after a few minutes: <img width="1280" alt="image" src="https://github.com/user-attachments/assets/384c00f7-9218-40f6-8014-0a4c6ad62d34" />
 - See it in action with Qwen4-35B-A3B here: [2026-12-04 livestream; RU](https://www.youtube.com/live/apfJdD_nHbY?t=8633)
 
 ## Further work
