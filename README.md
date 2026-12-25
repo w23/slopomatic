@@ -66,7 +66,7 @@ On an architectural level, it behaves the same was as any other AI coding tool. 
 - `screenshot` tool to "see" what the user is currently seeing
 - A loop that drives it from user prompt through tool calls and results
 
-There are some guardrails to steer it from one-shotting the entire shader in a single edit, and make it build the shader iteratively to be closer to what you might see during a real corporeal shader livecodind performance/competition.
+There are some guardrails to prevent it from writing the entire shader in a single edit and to steer it to building the shader iteratively to be closer to what you might see during a real corporeal shader livecodind performance/competition.
 
 Otherwise it's pretty minimalistic, there's only one long context, no clever context management or compaction or anything like that.
 
