@@ -31,8 +31,8 @@ cmake --build build
 
 2. Set up inference URL and model name, and start the app
 ```sh
-export SLOPOMATIC_API_URL=https://localhost:9931/v1    # or OPENAI_BASE_URL
-export SLOPOMATIC_MODEL=some-model                     # or OPENAI_MODEL
+export SLOPOMATIC_API_URL=http://localhost:9931/v1
+export SLOPOMATIC_MODEL=some-model
 
 ./build/slopomatic
 ```
